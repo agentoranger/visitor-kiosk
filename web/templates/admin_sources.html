@@ -8,6 +8,7 @@
 <p class="lead">Local accounts always sign in, whatever this page holds, so a wrong setting here locks nobody out. They are made on the <a href="/admin/users">Users</a> page. A name is looked for among them first.</p>
 
 <form method="post" action="/admin/sources" class="cards">
+  <div class="flow">
   <section class="card stack wide">
   <h2>Two-Factor Authentication</h2>
   <label class="choice"><input type="checkbox" name="factor"{{if .RequireFactor}} checked{{end}}> Require a second factor of every account that signs in with a password, local or Active Directory</label>
@@ -50,6 +51,7 @@
   {{range .Suggest}}<label>Group whose people the tablet at {{.Site}} suggests, by its distinguished name <input name="ldap_suggest_{{.Site}}" value="{{.Group}}" maxlength="512" autocomplete="off" spellcheck="false"></label>
   {{end}}<p class="note">A guest who types into Who are you visiting is offered the names of that group's people and of the site's Hosts, and can still write any other name. Being in such a group lets nobody sign in. A group of more than 1,000 people is not read. The names are read once a day, and whenever this page is saved.</p>
   </section>
+  </div>
 
   <p class="save"><button class="primary">{{icon "save"}}<span>Save</span></button></p>
 </form>

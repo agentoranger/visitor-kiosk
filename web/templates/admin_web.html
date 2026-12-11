@@ -4,6 +4,7 @@
 {{template "answer" .Answer}}
 
 <form method="post" action="/admin/web" class="cards">
+  <div class="flow">
   <section class="card stack wide">
   <h2>TLS Versions</h2>
   <label class="choice"><input type="radio" name="tls" value="1.3"{{if not .Web.TLS12}} checked{{end}}> TLS 1.3 only <small>Recommended. Every browser since 2018 has it, and so does every tablet that runs a current browser.</small></label>
@@ -42,6 +43,7 @@
     <textarea name="names" rows="4" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="visitor.example.com">{{.Names}}</textarea></label>
   <label class="choice"><input type="checkbox" name="restrict"{{if .Web.Restrict}} checked{{end}}> Answer only these names <small>A request for any other name or address is dropped. This is saved only from a browser that reached this page under one of the names. If it ever shuts everyone out, root removes <code>/var/lib/visitor/system/request.json</code> on the container, and within a minute every name is answered again.</small></label>
   </section>
+  </div>
 
   <p class="save">
     <button class="primary">{{icon "save"}}<span>Save</span></button>

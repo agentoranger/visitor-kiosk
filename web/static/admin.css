@@ -213,18 +213,25 @@ main,
 
 /* The page's one column is as wide as the page and no wider, whatever a
    card holds. */
-main {
+main,
+form.cards {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* A form of several cards lays them side by side where there is room, with
-   its Save below them all. */
-form.cards {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
-  align-items: start;
+/* A form of several cards flows them into two columns where there is room:
+   a card goes under the one before it until the columns are level, so that a
+   short card leaves no hole beside a tall one. Its Save lies below them all. */
+.flow {
+  columns: 2 28rem;
+  column-gap: 1.1rem;
 
-  & > .save {
-    grid-column: 1 / -1;
+  & > .card {
+    break-inside: avoid;
+    margin-block-end: 1.1rem;
+  }
+
+  & > .card:last-child {
+    margin-block-end: 0;
   }
 }
 

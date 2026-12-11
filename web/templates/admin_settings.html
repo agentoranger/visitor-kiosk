@@ -3,6 +3,7 @@
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
 
 <form method="post" action="/admin/settings" class="cards">
+  <div class="flow">
   <section class="card stack wide">
   <h2>Organization</h2>
   <label>Name <input name="organization" value="{{.Organization}}" maxlength="60" placeholder="Example Aerospace" autocomplete="organization"></label>
@@ -20,6 +21,7 @@
   <label>Days a visitor's details are kept <input name="retention" value="{{.Retention}}" inputmode="numeric" maxlength="5" placeholder="365" autocomplete="off"></label>
   <p class="note">Once a visit is that many days old, the visitor's details are purged: name, company, email, host and purpose. The visit's events stay in the record and still show that it took place. While this is empty, nothing is ever purged. A purge cannot be undone, so a shorter period takes away details for good within a minute of being saved.</p>
   </section>
+  </div>
 
   <p class="save"><button class="primary">{{icon "save"}}<span>Save</span></button></p>
 </form>
