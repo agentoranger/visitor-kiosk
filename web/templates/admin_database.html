@@ -1,0 +1,87 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+
+<div class="columns">
+<section class="card">
+<h2>The file</h2>
+<dl>
+  <dt>SQLite</dt><dd>{{.Facts.SQLite}}</dd>
+  <dt>File</dt><dd><code>{{.Facts.File}}</code></dd>
+  <dt>Size</dt><dd>{{.SizeKB}} KB in {{.Facts.Pages}} pages of {{.Facts.PageSize}} bytes</dd>
+  <dt>Free inside it</dt><dd>{{.FreeKB}} KB</dd>
+  <dt>Write-ahead log</dt><dd>{{.LogKB}} KB</dd>
+  <dt>Schema</dt><dd>Migration {{.Facts.Schema}}</dd>
+</dl>
+</section>
+
+<section class="card">
+<h2>Upkeep</h2>
+<p class="note">None of this is needed day to day: the service checkpoints as it goes and at every stop. None of it changes what the record holds.</p>
+<form method="post" action="/admin/database/run" class="filters">
+  <button name="action" value="check">{{icon "verified"}}<span>Check the file</span></button>
+  <button name="action" value="checkpoint">{{icon "storage"}}<span>Checkpoint</span></button>
+  <button name="action" value="optimize">{{icon "analytics"}}<span>Optimize</span></button>
+  <button name="action" value="compact">{{icon "storage"}}<span>Compact</span></button>
+</form>
+<p class="note">Check the file has SQLite read every page and index for damage; <a href="/admin/verify">Verify</a> checks the record's own chain. Compact rebuilds the file without its free pages and holds every write while it does, which is a moment at this size.</p>
+</section>
+</div>
+
+<section class="card">
+<h2>Tuning</h2>
+<p class="note">Four settings that trade speed against memory and, in one case, against how sure a write is. The defaults suit a lobby, and nothing here needs changing. A change takes effect at the service's next start.</p>
+<form method="post" action="/admin/database" class="stack wide">
+  <fieldset>
+    <legend>How sure a write is before it is answered (synchronous)</legend>
+    <label class="choice"><input type="radio" name="synchronous" value="FULL"{{if eq .Next.Synchronous "FULL"}} checked{{end}}> FULL <small>Recommended. Every check-in is on the disk before the tablet says so.</small></label>
+    <label class="choice"><input type="radio" name="synchronous" value="EXTRA"{{if eq .Next.Synchronous "EXTRA"}} checked{{end}}> EXTRA <small>As FULL, and the folder is synced as well. Slightly slower, for a file system that is not trusted to do it.</small></label>
+    <label class="choice"><input type="radio" name="synchronous" value="NORMAL"{{if eq .Next.Synchronous "NORMAL"}} checked{{end}}> NORMAL <small>Faster. A power cut can lose the last moments of visits, though it never damages the file.</small></label>
+  </fieldset>
+  <div class="fields">
+    <label>Page cache for each connection
+      <select name="cache">{{range .Caches}}<option value="{{.}}"{{if eq . $.Next.CacheMB}} selected{{end}}>{{.}} MB</option>{{end}}</select></label>
+    <label>Seconds a statement waits for a lock <input name="busy" value="{{.Next.BusySeconds}}" inputmode="numeric" maxlength="2" size="3" autocomplete="off"></label>
+    <label>Checkpoint the log at
+      <select name="checkpoint">{{range .Checkpoints}}<option value="{{.}}"{{if eq . $.Next.CheckpointPages}} selected{{end}}>{{.}} pages</option>{{end}}</select></label>
+  </div>
+  <p class="save">
+    <button class="primary">{{icon "save"}}<span>Save</span></button>
+    <button name="defaults" value="1">{{icon "sync"}}<span>Back to the defaults</span></button>
+  </p>
+</form>
+{{if .Differs}}
+<p class="notice">What is saved differs from what the database is open with. It takes effect when the service starts again.</p>
+<form method="post" action="/admin/database/restart"><button>{{icon "sync"}}<span>Restart the service now</span></button></form>
+{{end}}
+</section>
+
+<div class="columns">
+<section class="card">
+<h2>In effect now</h2>
+<dl>
+  <dt>Journal</dt><dd>{{.Facts.Journal}}</dd>
+  <dt>Synchronous</dt><dd>{{.Facts.Synchronous}}</dd>
+  <dt>Page cache</dt><dd>{{.Facts.CacheKB}} KB</dd>
+  <dt>Wait for a lock</dt><dd>{{.Facts.BusyTimeout}} ms</dd>
+  <dt>Checkpoint at</dt><dd>{{.Facts.CheckpointPages}} pages</dd>
+  <dt>Automatic vacuum</dt><dd>{{.Facts.AutoVacuum}}</dd>
+</dl>
+</section>
+
+<section class="card">
+<h2>Not a choice</h2>
+<dl>
+  <dt>Write-ahead log</dt><dd>{{if eq .Facts.Journal "WAL"}}On{{else}}{{.Facts.Journal}}{{end}}. Reads never wait for a write, and a snapshot is taken while the lobby works.</dd>
+  <dt>Secure delete</dt><dd>{{if .Facts.SecureDelete}}On{{else}}Off{{end}}. A purged visitor's details are overwritten in the file, not only unlinked. The retention promise depends on it.</dd>
+  <dt>Foreign keys</dt><dd>{{if .Facts.ForeignKeys}}On{{else}}Off{{end}}. The record's rows cannot point at nothing.</dd>
+  <dt>One writer</dt><dd>All writes queue on one connection inside the service, so none ever meets a lock.</dd>
+</dl>
+</section>
+</div>
+
+<details class="card">
+<summary>What this SQLite was built with</summary>
+<p><code>{{range $i, $option := .Facts.Options}}{{if $i}} {{end}}{{$option}}{{end}}</code></p>
+</details>
+{{end}}

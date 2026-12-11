@@ -1,0 +1,140 @@
+package main
+
+import (
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/agentoranger/visitor-kiosk/"
+
+// imports lists what the Go files of one folder import, with or without its
+// tests.
+func imports(t *testing.T, dir string, tests bool) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []string
+	for _, file := range files {
+		if !tests && strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range parsed.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			list = append(list, path)
+		}
+	}
+	return list
+}
+
+// The guide's dependency direction. A package may import the packages of
+// this module that are listed for it and no others; its tests may as well
+// import the packages its code is wired to in cmd/visitor.
+func TestImportDirection(t *testing.T) {
+	allowed := map[string][]string{
+		"visit":    {},
+		"web":      {},
+		"config":   {},
+		"backup":   {},
+		"auth":     {"internal/certs"},
+		"certs":    {},
+		"system":   {"internal/certs"},
+		"apply":    {"internal/certs", "internal/system"},
+		"store":    {"internal/visit", "migrations"},
+		"notify":   {},
+		"sched":    {},
+		"oidctest": {},
+		"ldaptest": {},
+		"media":    {},
+		"settings": {"internal/store", "internal/web", "internal/media"},
+		"kiosk":    {"internal/visit", "internal/store", "internal/notify", "internal/web", "internal/settings", "internal/media"},
+		"admin":    {"internal/visit", "internal/store", "internal/web", "internal/backup", "internal/auth", "internal/settings", "internal/certs", "internal/system", "internal/media"},
+	}
+	dirs, err := os.ReadDir("../../internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range dirs {
+		list, known := allowed[dir.Name()]
+		if !known {
+			t.Errorf("internal/%s is not in the guide's list of packages", dir.Name())
+			continue
+		}
+		for _, path := range imports(t, filepath.Join("../../internal", dir.Name()), false) {
+			rest, own := strings.CutPrefix(path, module)
+			if own && !slices.Contains(list, rest) {
+				t.Errorf("internal/%s imports %s", dir.Name(), rest)
+			}
+		}
+	}
+}
+
+// internal/store is the only package that imports the SQLite driver, and
+// internal/backup and internal/apply the only ones that start another
+// program: the first as the service, the second as root's own run.
+func TestWhoMayImportWhat(t *testing.T) {
+	only := map[string][]string{
+		"modernc.org/sqlite":                 {"store"},
+		"os/exec":                            {"backup", "apply"},
+		"github.com/go-ldap/ldap/v3":         {"auth"},
+		"github.com/coreos/go-oidc/v3/oidc":  {"auth"},
+		"golang.org/x/oauth2":                {"auth"},
+		"software.sslmate.com/src/go-pkcs12": {"certs"},
+	}
+	dirs, err := os.ReadDir("../../internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders := []string{"."}
+	for _, dir := range dirs {
+		folders = append(folders, filepath.Join("../../internal", dir.Name()))
+	}
+	for _, folder := range folders {
+		for _, path := range imports(t, folder, false) {
+			if owners, limited := only[path]; limited && !slices.Contains(owners, filepath.Base(folder)) {
+				t.Errorf("%s imports %s, which only internal/%s may", folder, path, strings.Join(owners, " and internal/"))
+			}
+		}
+	}
+}
+
+// The dependency budget: the standard library plus exactly these direct
+// modules. Tools and what they bring with them are marked indirect.
+func TestDependencyBudget(t *testing.T) {
+	budget := []string{
+		"modernc.org/sqlite",
+		"github.com/coreos/go-oidc/v3",
+		"golang.org/x/oauth2",
+		"rsc.io/qr",
+		"github.com/go-ldap/ldap/v3",
+		"software.sslmate.com/src/go-pkcs12",
+	}
+	body, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "require "))
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.HasPrefix(fields[1], "v") || strings.Contains(line, "// indirect") {
+			continue
+		}
+		if !slices.Contains(budget, fields[0]) {
+			t.Errorf("go.mod requires %s directly, which is outside the dependency budget", fields[0])
+		}
+	}
+}

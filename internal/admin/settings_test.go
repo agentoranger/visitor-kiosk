@@ -1,0 +1,273 @@
+package admin
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+func TestSites(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	post := func(path string, form url.Values) (int, string) {
+		t.Helper()
+		w := f.request("POST", path, session, form)
+		return w.Code, w.Body.String()
+	}
+
+	page := f.request("GET", "/admin/sites", session, nil).Body.String()
+	for _, want := range []string{`<strong>NYC</strong> <span class="note">first</span>`, `<strong>STL</strong>`, `value="America/Chicago"`, `<option value="Europe/London">`, "Thu 12:00 PM EST"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+
+	// A code is taken in either case and kept in capitals.
+	code, body := post("/admin/sites", url.Values{"code": {" lax "}, "name": {"  Los   Angeles "}, "zone": {"America/Los_Angeles"}})
+	if code != http.StatusOK || !strings.Contains(body, "LAX was added.") {
+		t.Errorf("adding a site: %d", code)
+	}
+	if site, ok := f.settings.Get().Site("LAX"); !ok || site.Name != "Los Angeles" || site.Zone.String() != "America/Los_Angeles" || site.Label() != "Los Angeles (LAX)" {
+		t.Errorf("the added site: %+v", site)
+	}
+	if list := f.request("GET", "/admin/visits", session, nil).Body.String(); !strings.Contains(list, `<option value="LAX">Los Angeles (LAX)</option>`) {
+		t.Error("the search does not offer the new site")
+	}
+	if !strings.Contains(f.logs.String(), `"changed":"site LAX"`) {
+		t.Errorf("the change was not logged: %s", f.logs)
+	}
+
+	// What cannot be a site is refused in words, and the form keeps what was typed.
+	for _, test := range []struct {
+		form url.Values
+		want string
+	}{
+		{url.Values{"code": {"P"}, "name": {"Too short"}, "zone": {"America/New_York"}}, "A site&#39;s code is 2 to 8 capital letters or digits"},
+		{url.Values{"code": {"A B"}, "zone": {"America/New_York"}}, "A site&#39;s code is 2 to 8 capital letters or digits"},
+		{url.Values{"code": {"NYC"}, "name": {"New York"}, "zone": {"America/Gotham"}}, "The time zone &#34;America/Gotham&#34; is not known."},
+		{url.Values{"code": {"NYC"}, "zone": {"Local"}}, "is not known"},
+		{url.Values{"code": {"NYC"}, "name": {strings.Repeat("n", 61)}, "zone": {"America/New_York"}}, "A name has 60 characters at most."},
+	} {
+		code, body := post("/admin/sites", test.form)
+		if code != http.StatusBadRequest || !strings.Contains(body, test.want) || !strings.Contains(body, `name="code" value="`+test.form.Get("code")+`"`) {
+			t.Errorf("%v: %d", test.form, code)
+		}
+	}
+	if n := len(f.settings.Get().Sites); n != 3 {
+		t.Errorf("%d sites after the refusals", n)
+	}
+
+	// A site that exists gets its new name and zone, and keeps its place.
+	code, body = post("/admin/sites", url.Values{"code": {"NYC"}, "name": {"New York"}, "zone": {"America/Detroit"}})
+	if code != http.StatusOK || !strings.Contains(body, "NYC was saved.") {
+		t.Errorf("renaming a site: %d", code)
+	}
+	if first := f.settings.Get().Sites[0]; first.Code != "NYC" || first.Name != "New York" || first.Zone.String() != "America/Detroit" {
+		t.Errorf("the first site: %+v", first)
+	}
+
+	// A site with a tablet stays. One without goes, and takes its Hosts'
+	// assignment along.
+	there := f.local("there", store.RoleHost, "STL")
+	code, body = post("/admin/sites/NYC/remove", nil)
+	if code != http.StatusConflict || !strings.Contains(body, "A tablet is still registered at NYC.") {
+		t.Errorf("removing a site with a tablet: %d", code)
+	}
+	code, body = post("/admin/sites/STL/remove", nil)
+	if code != http.StatusOK || !strings.Contains(body, "STL was removed.") || strings.Contains(body, "<strong>STL</strong>") {
+		t.Errorf("removing a site: %d", code)
+	}
+	if _, ok := f.settings.Get().Site("STL"); ok {
+		t.Error("the removed site is still there")
+	}
+	if user, err := f.store.User(t.Context(), there.ID); err != nil || user.Allows("STL") {
+		t.Errorf("the Host of the removed site: %+v, %v", user, err)
+	}
+	if code, _ := post("/admin/sites/STL/remove", nil); code != http.StatusNotFound {
+		t.Errorf("removing a site that is gone: %d", code)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	page := f.request("GET", "/admin/settings", session, nil).Body.String()
+	for _, want := range []string{`name="address" value="https://visitor.example.com"`, `name="retention" value="365"`, `name="organization" value=""`,
+		`<code>https://visitor.example.com/admin/callback</code>`, "<title>Settings - Visitor kiosk</title>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	look := f.settings.Get().Look
+
+	w := f.request("POST", "/admin/settings", session, url.Values{"organization": {" Example   Aerospace "}, "address": {"https://desk.example.com/"}, "retention": {"90"}})
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, "The settings were saved.") || !strings.Contains(body, "<title>Settings - Example Aerospace</title>") ||
+		!strings.Contains(body, "<strong>Example Aerospace</strong>") {
+		t.Errorf("saving: %d", w.Code)
+	}
+	now := f.settings.Get()
+	if now.Organization != "Example Aerospace" || now.Address.String() != "https://desk.example.com" || now.RetentionDays() != 90 || now.Callback() != "https://desk.example.com/admin/callback" {
+		t.Errorf("the settings: %+v", now)
+	}
+	if now.Look == look {
+		t.Error("the look's name did not change with the organization's, so a tablet would not load its page again")
+	}
+	// A restore and a reset ask for the new name.
+	if backups := f.request("GET", "/admin/backup", session, nil).Body.String(); !strings.Contains(backups, "<code>desk.example.com</code>") {
+		t.Error("the backup page does not ask for the new host name")
+	}
+
+	for _, test := range []struct {
+		form url.Values
+		want string
+	}{
+		{url.Values{"address": {"http://desk.example.com"}, "retention": {"90"}}, "The public address is an https address without a path"},
+		{url.Values{"address": {"https://desk.example.com/kiosk"}, "retention": {"90"}}, "The public address is an https address without a path"},
+		{url.Values{"address": {"https://user@desk.example.com"}}, "The public address is an https address without a path"},
+		{url.Values{"retention": {"0"}}, "The retention period is a whole number of days, 1 to 36500."},
+		{url.Values{"retention": {"a year"}}, "The retention period is a whole number of days"},
+		{url.Values{"retention": {"36501"}}, "The retention period is a whole number of days"},
+		{url.Values{"organization": {strings.Repeat("n", 61)}}, "A name has 60 characters at most."},
+	} {
+		w := f.request("POST", "/admin/settings", session, test.form)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), test.want) {
+			t.Errorf("%v: %d", test.form, w.Code)
+		}
+	}
+	if now := f.settings.Get(); now.Organization != "Example Aerospace" || now.RetentionDays() != 90 {
+		t.Errorf("a refused form changed the settings: %+v", now)
+	}
+
+	// Emptied, each is undecided again, and every page of an Administrator
+	// says what that means. A Host is not told.
+	if w := f.request("POST", "/admin/settings", session, url.Values{}); w.Code != http.StatusOK {
+		t.Errorf("emptying: %d", w.Code)
+	}
+	if now := f.settings.Get(); now.Organization != "" || now.Address != nil || now.Retention != 0 {
+		t.Errorf("the emptied settings: %+v", now)
+	}
+	undecided := "No retention period is set, so no visitor&#39;s details are ever purged."
+	if page := f.request("GET", "/admin/visits", session, nil).Body.String(); !strings.Contains(page, undecided) {
+		t.Error("an Administrator's page does not say that nothing is purged")
+	}
+	f.local("here", store.RoleHost, "NYC")
+	if page := f.request("GET", "/admin/visits", f.as("here"), nil).Body.String(); strings.Contains(page, undecided) {
+		t.Error("a Host is told of a setting that is an Administrator's")
+	}
+	// Without an address the pages ask for the name the request came to.
+	if backups := f.request("GET", "/admin/backup", session, nil).Body.String(); !strings.Contains(backups, "<code>visitor.example.com</code>") {
+		t.Error("without a public address, the backup page does not ask for the name of the request")
+	}
+}
+
+func TestAppearance(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	page := f.request("GET", "/admin/appearance", session, nil).Body.String()
+	for _, want := range []string{`<button name="preset" value="Original" class="on" aria-pressed="true">`, `<button name="preset" value="Mono">`,
+		`name="light_accent" value="#265DFA"`, `value="auto" checked`, `<option value="soft" selected>`, `fill="#69E5D0"`, `class="look-dark sample"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	look := f.settings.Get().Look
+
+	// A ready-made look is taken whole, and the answer is already drawn in it.
+	w := f.request("POST", "/admin/appearance", session, url.Values{"preset": {"Violet"}})
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, "The look was saved.") || !strings.Contains(body, `value="Violet" class="on"`) {
+		t.Errorf("choosing a look: %d", w.Code)
+	}
+	now := f.settings.Get()
+	if now.Theme != web.Presets[3].Theme || now.Look == look || !strings.Contains(body, `href="/look/`+now.Look+`/admin.css"`) {
+		t.Errorf("the look after a choice: %+v", now.Theme)
+	}
+	if w := f.request("POST", "/admin/appearance", session, url.Values{"preset": {"Neon"}}); w.Code != http.StatusBadRequest {
+		t.Errorf("a look that is none: %d", w.Code)
+	}
+
+	own := url.Values{"mode": {"dark"}, "corners": {"square"}, "icons": {"mono"}, "tint": {"30"},
+		"light_ink": {"#101010"}, "light_accent": {"#0a5c36"}, "light_surface": {"#ffffff"},
+		"dark_ink": {"#f0f0f0"}, "dark_accent": {"#7ee0a8"}, "dark_surface": {"#101414"}}
+	if w := f.request("POST", "/admin/appearance", session, own); w.Code != http.StatusOK {
+		t.Errorf("saving a look of one's own: %d %s", w.Code, w.Body)
+	}
+	want := web.Theme{Mode: "dark", Light: web.Palette{Ink: "#101010", Accent: "#0A5C36", Surface: "#FFFFFF"},
+		Dark: web.Palette{Ink: "#F0F0F0", Accent: "#7EE0A8", Surface: "#101414"}, Tint: 30, Corners: "square", Icons: "mono"}
+	if got := f.settings.Get().Theme; got != want {
+		t.Errorf("the saved look: %+v", got)
+	}
+	if !strings.Contains(f.logs.String(), `"changed":"appearance"`) {
+		t.Errorf("the change was not logged: %s", f.logs)
+	}
+
+	// A look nobody could read, and a form that is not the page's, change nothing.
+	edit := func(key, value string) url.Values {
+		form := url.Values{}
+		for k, v := range own {
+			form[k] = v
+		}
+		form.Set(key, value)
+		return form
+	}
+	for _, test := range []struct {
+		form url.Values
+		want string
+	}{
+		{edit("light_ink", "#EEEEEE"), "in the light palette the ink is too close to the surface to read"},
+		{edit("dark_accent", "#202424"), "in the dark palette the accent is too close to the surface to see"},
+		{edit("dark_surface", "red"), "every colour of the dark palette is written as #RRGGBB"},
+		{edit("dark_surface", "#12345G"), "every colour of the dark palette is written as #RRGGBB"},
+		{edit("mode", "sepia"), "the mode is auto, light or dark"},
+		{edit("corners", "9px;background:url(//example.com)"), "the corners are square, soft or round"},
+		{edit("icons", "none"), "the icons are duotone or mono"},
+		{edit("tint", "41"), "the tint is 0 to 40 percent"},
+		{edit("tint", ""), "the tint is 0 to 40 percent"},
+	} {
+		w := f.request("POST", "/admin/appearance", session, test.form)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), test.want) {
+			t.Errorf("%s: %d", test.want, w.Code)
+		}
+	}
+	if got := f.settings.Get().Theme; got != want {
+		t.Errorf("a refused look was saved: %+v", got)
+	}
+}
+
+func TestTheHomePage(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+	f.local("here", store.RoleHost, "NYC")
+	f.local("there", store.RoleHost, "STL")
+	f.local("nowhere", store.RoleHost)
+
+	page := f.request("GET", "/admin/", session, nil).Body.String()
+	for _, want := range []string{"<strong>1</strong><span>on site now</span>", "<strong>1</strong><span>checked in today</span>", "<strong>0</strong><span>still expected today</span>",
+		"Jane Doe", "Thursday, December 10", "<td>NYC</td><td>1</td><td>1</td><td>0</td>", "<td>STL</td><td>0</td><td>0</td><td>0</td>",
+		// An Administrator is shown the way to a working lobby, and what of it is done.
+		"Getting set up", "4 of 6 done.", `<a href="/admin/settings">Settings</a>`, `<a href="/admin/" aria-current="page">`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the Administrator's home page lacks %s", want)
+		}
+	}
+
+	// A Host sees its own sites and no list of an Administrator's work.
+	here := f.request("GET", "/admin/", f.as("here"), nil).Body.String()
+	if !strings.Contains(here, "Jane Doe") || !strings.Contains(here, "<span>on site now</span>") || strings.Contains(here, "STL") || strings.Contains(here, "Getting set up") {
+		t.Error("the home page of the Host of the site")
+	}
+	there := f.request("GET", "/admin/", f.as("there"), nil).Body.String()
+	if strings.Contains(there, "Jane Doe") || strings.Contains(there, "NYC") || !strings.Contains(there, "<strong>0</strong><span>on site now</span>") || !strings.Contains(there, "Nobody has checked in yet.") {
+		t.Error("the home page of the Host of another site")
+	}
+	nowhere := f.request("GET", "/admin/", f.as("nowhere"), nil).Body.String()
+	if strings.Contains(nowhere, "Jane Doe") || !strings.Contains(nowhere, "No site is assigned to you yet.") {
+		t.Error("the home page of a Host without a site")
+	}
+}

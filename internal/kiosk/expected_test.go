@@ -1,0 +1,130 @@
+package kiosk
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+)
+
+// expect enters a guest as a host would on the staff pages. ahead counts
+// the days from the test's own, on the calendar of New York.
+func (f *fixture) expect(site string, ahead int, name string) store.Expected {
+	f.t.Helper()
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	e, err := f.store.Expect(f.t.Context(), store.Expected{
+		Site: site, Day: f.now.In(zone).AddDate(0, 0, ahead).Format(time.DateOnly),
+		Name: name, Company: "Analytical Engines", Host: "Sam Host", Purpose: "A demonstration", EnteredBy: "The here",
+	}, f.now)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return e
+}
+
+// expected reads the I am expected list as a kiosk gets it.
+func (f *fixture) expected(token string) (list []map[string]any, raw string) {
+	f.t.Helper()
+	w := f.send("GET", "/api/expected", token, "")
+	if w.Code != http.StatusOK {
+		f.t.Fatalf("the expected list: %d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Guests []map[string]any `json:"guests"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		f.t.Fatal(err)
+	}
+	return body.Guests, w.Body.String()
+}
+
+func TestTheTabletListsTodaysExpectedGuestsOfItsSite(t *testing.T) {
+	f := setup(t)
+	elsewhere := f.enrollFrom("PIT", "10.0.0.9")
+	if list, raw := f.expected(f.token); len(list) != 0 || raw != `{"guests":[]}`+"\n" {
+		t.Errorf("nobody is expected, and the list is %q", raw)
+	}
+	ada := f.expect("NYC", 0, "Ada Lovelace")
+	f.expect("NYC", 0, "Grace")
+	tom := f.expect("NYC", 1, "Tom Morrow")
+	other := f.expect("PIT", 0, "Other Site")
+
+	// The list: three fields a guest, today's at this site, by name.
+	list, raw := f.expected(f.token)
+	if len(list) != 2 || len(list[0]) != 3 || list[0]["id"] != ada.ID || list[0]["first"] != "Ada" || list[0]["initial"] != "L" ||
+		list[1]["first"] != "Grace" || list[1]["initial"] != "" {
+		t.Fatalf("the list: %s", raw)
+	}
+	for _, more := range []string{"Lovelace", "Analytical", "Sam Host", "demonstration", "Tom", "Other", "The here"} {
+		if strings.Contains(raw, more) {
+			t.Errorf("the list holds %q: %s", more, raw)
+		}
+	}
+	if list, raw := f.expected(elsewhere); len(list) != 1 || list[0]["first"] != "Other" {
+		t.Errorf("the other site's list: %s", raw)
+	}
+
+	// One guest: the four fields the host typed, and nothing else.
+	w := f.send("GET", "/api/expected/"+ada.ID, f.token, "")
+	var one map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &one); err != nil || w.Code != http.StatusOK || len(one) != 4 ||
+		one["name"] != "Ada Lovelace" || one["company"] != "Analytical Engines" || one["host"] != "Sam Host" || one["purpose"] != "A demonstration" {
+		t.Errorf("one expected guest: %d %s", w.Code, w.Body)
+	}
+	// A guest of another day or site is, to this tablet, not expected.
+	for who, guest := range map[string]string{
+		"tomorrow's guest":        tom.ID,
+		"another site's guest":    other.ID,
+		"an id that is nobody's":  strings.Repeat("A", 26),
+		"an id of no form":        "1",
+		"an id that is a visit's": id(1),
+	} {
+		w := f.send("GET", "/api/expected/"+guest, f.token, "")
+		if w.Code != http.StatusNotFound || reason(t, w).Error != "not_expected" || strings.Contains(w.Body.String(), "Tom") || strings.Contains(w.Body.String(), "Other") {
+			t.Errorf("%s: %d %s", who, w.Code, w.Body)
+		}
+	}
+
+	// The check-in that names the guest is a check-in like any other, keeps
+	// what the guest sent, and takes the guest off the list.
+	checkIn := func(n int, expected string) *http.Response {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{
+			"nda": f.nda.ID, "name": "Ada Lovelace", "company": "Analytical Engines", "email": "ada@example.org",
+			"host": "Sam Host", "purpose": "A longer demonstration", "us_person": false, "expected": expected,
+		})
+		return f.send("PUT", "/api/visits/"+id(n), f.token, string(body)).Result()
+	}
+	if w := checkIn(1, "nobody"); w.StatusCode != http.StatusBadRequest {
+		t.Errorf("an expected guest's id of no form: %d", w.StatusCode)
+	}
+	if w := checkIn(1, ada.ID); w.StatusCode != http.StatusCreated {
+		t.Fatalf("the check-in of an expected guest: %d", w.StatusCode)
+	}
+	if !strings.Contains(f.logs.String(), `"expected":"`+ada.ID+`"`) {
+		t.Errorf("the log does not name the expected guest: %s", f.logs)
+	}
+	if list, raw := f.expected(f.token); len(list) != 1 || list[0]["first"] != "Grace" {
+		t.Errorf("after the check-in the list is %s", raw)
+	}
+	visits, err := f.store.Visits(t.Context(), store.Filter{})
+	if err != nil || len(visits) != 1 || visits[0].Detail.Purpose != "A longer demonstration" || visits[0].Detail.Email != "ada@example.org" || visits[0].Detail.USPerson {
+		t.Errorf("stored: %+v, %v", visits, err)
+	}
+	// The same id again, when its guest is gone, stops no check-in.
+	if w := checkIn(2, ada.ID); w.StatusCode != http.StatusCreated {
+		t.Errorf("a check-in that names a guest who is gone: %d", w.StatusCode)
+	}
+
+	// The next day the list is that day's.
+	f.now = f.now.Add(24 * time.Hour)
+	if list, raw := f.expected(f.token); len(list) != 1 || list[0]["first"] != "Tom" {
+		t.Errorf("tomorrow's list: %s", raw)
+	}
+}

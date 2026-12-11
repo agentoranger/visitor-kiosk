@@ -1,0 +1,596 @@
+package store
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+)
+
+// The tests run against a real database in a temporary file, not a mock.
+
+var t0 = time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+
+// midnight is the start of the test's day.
+var midnight = time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "visitor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+// fixture is a store with one NDA published and one kiosk enrolled.
+type fixture struct {
+	*Store
+	nda   NDA
+	kiosk Kiosk
+	token string
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	nda, err := s.PublishNDA(ctx, "Keep it confidential.", "admin@example.com", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := s.CreateKiosk(ctx, "NYC", "Lobby", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.Enroll(ctx, code, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kiosk, err := s.KioskByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fixture{Store: s, nda: nda, kiosk: kiosk, token: token}
+}
+
+// ids are valid version 4 UUIDs that differ in their last digit.
+func id(n int) string {
+	return "3f2b8c1e-5d4a-4f6b-9a7c-00000000000" + string(rune('0'+n))
+}
+
+func detail(n int, name string) visit.Detail {
+	return visit.Detail{VisitID: id(n), Name: name, Company: "Acme", Host: "Sam Host", Purpose: "Meeting", USPerson: true}
+}
+
+func (f fixture) checkIn(t *testing.T, n int, name string, at time.Time) {
+	t.Helper()
+	if _, err := f.CheckIn(t.Context(), f.kiosk, detail(n, name), f.nda.ID, "", at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f fixture) verify(t *testing.T, recorded *Head) Report {
+	t.Helper()
+	report, err := f.Verify(t.Context(), recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+// raw opens the database file directly, as someone with a shell on the
+// container could, to do what the service itself never does.
+func (f fixture) raw(t *testing.T, statements ...string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+func TestOpenTwiceMigratesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "visitor.db")
+	for range 2 {
+		s, err := Open(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var version, application int
+		if err := s.read.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.read.QueryRow("PRAGMA application_id").Scan(&application); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := SchemaVersion()
+		if version != want || application != ApplicationID {
+			t.Errorf("version %d, application id %#x", version, application)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCheckInAndRepeat(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+
+	first, err := f.CheckIn(ctx, f.kiosk, detail(1, "Jane Doe"), f.nda.ID, "", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Repeat || first.Host != "Sam Host" || !first.At.Equal(t0) {
+		t.Errorf("first: %+v", first)
+	}
+
+	// A retry with other content, a minute later: the same answer, and
+	// nothing changes.
+	again := detail(1, "Someone Else")
+	repeat, err := f.CheckIn(ctx, f.kiosk, again, f.nda.ID, "", t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repeat.Repeat || !repeat.At.Equal(t0) || repeat.Host != "Sam Host" {
+		t.Errorf("repeat: %+v", repeat)
+	}
+	record, err := f.Record(ctx, id(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Visit.Detail.Name != "Jane Doe" || len(record.Events) != 1 {
+		t.Errorf("after the repeat: %+v, %d events", record.Visit.Detail, len(record.Events))
+	}
+	if report := f.verify(t, nil); !report.OK() || report.Events != 1 {
+		t.Errorf("verify: %+v", report)
+	}
+}
+
+func TestCheckInAgainstAReplacedNDA(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	if _, err := f.PublishNDA(ctx, "A newer text.", "admin@example.com", t0); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.CheckIn(ctx, f.kiosk, detail(1, "Jane Doe"), f.nda.ID, "", t0)
+	if !errors.Is(err, ErrStaleNDA) {
+		t.Fatalf("got %v, want ErrStaleNDA", err)
+	}
+	if report := f.verify(t, nil); report.Events != 0 {
+		t.Errorf("a refused check-in left %d events", report.Events)
+	}
+}
+
+func TestOpenVisitsShowOnlyTheList(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	f.checkIn(t, 2, "Raj van der Berg", t0.Add(time.Minute))
+	f.checkIn(t, 3, "Yesterday Guest", midnight.Add(-time.Hour))
+
+	list, err := f.OpenVisits(ctx, "NYC", midnight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].First != "Raj" || list[0].Initial != "B" || list[1].First != "Jane" {
+		t.Fatalf("list: %+v", list)
+	}
+	if other, _ := f.OpenVisits(ctx, "PIT", midnight); len(other) != 0 {
+		t.Errorf("another site sees %d visits", len(other))
+	}
+}
+
+func TestCheckOutAndUndo(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	out := t0.Add(time.Hour)
+
+	if err := f.CheckOut(ctx, f.kiosk, id(1), midnight, out); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := f.OpenVisits(ctx, "NYC", midnight); len(list) != 0 {
+		t.Errorf("still listed after check-out: %+v", list)
+	}
+	if err := f.CheckOut(ctx, f.kiosk, id(1), midnight, out); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("a second check-out: %v", err)
+	}
+
+	other := f.kiosk
+	other.ID = 99
+	if err := f.UndoCheckOut(ctx, other, id(1), out.Add(time.Second)); !errors.Is(err, ErrUndo) {
+		t.Errorf("undo from another kiosk: %v", err)
+	}
+	if err := f.UndoCheckOut(ctx, f.kiosk, id(1), out.Add(UndoWindow+time.Second)); !errors.Is(err, ErrUndo) {
+		t.Errorf("a late undo: %v", err)
+	}
+	if err := f.UndoCheckOut(ctx, f.kiosk, id(1), out.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := f.OpenVisits(ctx, "NYC", midnight); len(list) != 1 {
+		t.Errorf("not listed after undo: %+v", list)
+	}
+	if err := f.UndoCheckOut(ctx, f.kiosk, id(1), out.Add(6*time.Second)); !errors.Is(err, ErrUndo) {
+		t.Errorf("an undo of an open visit: %v", err)
+	}
+	if report := f.verify(t, nil); !report.OK() || report.Events != 3 {
+		t.Errorf("verify: %+v", report)
+	}
+}
+
+func TestCheckOutRefusesWhatTheKioskMayNotSee(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	f.checkIn(t, 2, "Yesterday Guest", midnight.Add(-time.Hour))
+
+	elsewhere := f.kiosk
+	elsewhere.Site = "PIT"
+	if err := f.CheckOut(ctx, elsewhere, id(1), midnight, t0); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("another site's kiosk: %v", err)
+	}
+	if err := f.CheckOut(ctx, f.kiosk, id(2), midnight, t0); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("yesterday's visit: %v", err)
+	}
+	if err := f.CheckOut(ctx, f.kiosk, id(9), midnight, t0); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("an unknown visit: %v", err)
+	}
+}
+
+func TestAutoCloseCatchesUpAndRunsTwice(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Open Yesterday", midnight.Add(-2*time.Hour))
+	f.checkIn(t, 2, "Left Yesterday", midnight.Add(-2*time.Hour))
+	if err := f.CheckOut(ctx, f.kiosk, id(2), midnight.Add(-24*time.Hour), midnight.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.checkIn(t, 3, "Here Today", t0)
+
+	closed, err := f.AutoClose(ctx, "NYC", midnight, t0)
+	if err != nil || closed != 1 {
+		t.Fatalf("closed %d, %v", closed, err)
+	}
+	if closed, err = f.AutoClose(ctx, "NYC", midnight, t0); err != nil || closed != 0 {
+		t.Fatalf("a second run closed %d, %v", closed, err)
+	}
+	visits, err := f.Visits(ctx, Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]State{}
+	for _, v := range visits {
+		states[v.Detail.Name] = v.State
+	}
+	want := map[string]State{"Open Yesterday": StateClosedBySystem, "Left Yesterday": StateCheckedOut, "Here Today": StateOpen}
+	for name, state := range want {
+		if states[name] != state {
+			t.Errorf("%s: %s, want %s", name, states[name], state)
+		}
+	}
+}
+
+func TestPurgeLeavesTheChainWhole(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Old Guest", t0.Add(-48*time.Hour))
+	f.checkIn(t, 2, "New Guest", t0)
+
+	// files is the database as it lies on the disk, its write-ahead log
+	// included.
+	files := func() []byte {
+		t.Helper()
+		database, err := os.ReadFile(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, err := os.ReadFile(f.path + "-wal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(database, log...)
+	}
+	if !bytes.Contains(files(), []byte("Old Guest")) {
+		t.Fatal("the name is not in the files before the purge, so the test below shows nothing")
+	}
+
+	purged, err := f.Purge(ctx, t0.Add(-24*time.Hour), t0)
+	if err != nil || purged != 1 {
+		t.Fatalf("purged %d, %v", purged, err)
+	}
+	if purged, err = f.Purge(ctx, t0.Add(-24*time.Hour), t0); err != nil || purged != 0 {
+		t.Fatalf("a second run purged %d, %v", purged, err)
+	}
+	record, err := f.Record(ctx, id(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Visit.Purged || record.Visit.Detail.Name != "" || record.Visit.State != StateOpen {
+		t.Errorf("the purged visit: %+v", record.Visit)
+	}
+	if report := f.verify(t, nil); !report.OK() {
+		t.Errorf("verify after a purge: %+v", report.Problems)
+	}
+
+	// Nothing that is left confirms a guess at the visitor: no column holds
+	// the name any more, and neither does a byte of the files, where a
+	// deleted row could live on in a free page or in the write-ahead log.
+	var hits int
+	err = f.read.QueryRow(`SELECT (SELECT COUNT(*) FROM visitor_detail WHERE name = 'Old Guest')
+		+ (SELECT COUNT(*) FROM event WHERE visit_id = ? AND detail_digest IS NULL AND type = 'check_in')`, id(1)).Scan(&hits)
+	if err != nil || hits != 0 {
+		t.Errorf("hits %d, %v", hits, err)
+	}
+	if left := files(); bytes.Contains(left, []byte("Old Guest")) {
+		t.Error("the purged name is still in the database's files")
+	} else if !bytes.Contains(left, []byte("New Guest")) {
+		t.Error("the visit that was not due lost its name")
+	}
+}
+
+func TestTriggersRejectChanges(t *testing.T) {
+	f := setup(t)
+	f.checkIn(t, 1, "Jane Doe", t0)
+	statements := []string{
+		"UPDATE event SET site = 'PIT'",
+		"DELETE FROM event",
+		"UPDATE nda_version SET body = 'Nothing is confidential.'",
+		"DELETE FROM nda_version",
+		"UPDATE visitor_detail SET name = 'Someone Else'",
+	}
+	for _, statement := range statements {
+		_, err := f.write.Exec(statement)
+		if err == nil || !(strings.Contains(err.Error(), "append-only") || strings.Contains(err.Error(), "written once")) {
+			t.Errorf("%s: got %v, want the trigger's refusal", statement, err)
+		}
+	}
+	if report := f.verify(t, nil); !report.OK() {
+		t.Errorf("verify: %+v", report.Problems)
+	}
+}
+
+func TestVerifyDetectsForcedEdits(t *testing.T) {
+	tests := []struct {
+		name       string
+		statements []string
+		want       string
+	}{
+		{
+			"an edited event",
+			[]string{"DROP TRIGGER event_no_update", "UPDATE event SET site = 'PIT' WHERE seq = 1"},
+			"event 1 was changed",
+		},
+		{
+			"a deleted event",
+			[]string{"DROP TRIGGER event_no_delete", "DELETE FROM event WHERE seq = 2"},
+			"event 3 follows event 1",
+		},
+		{
+			"an edited detail row",
+			[]string{"DROP TRIGGER visitor_detail_no_update", "UPDATE visitor_detail SET name = 'Someone Else' WHERE visit_id = '" + id(1) + "'"},
+			"were changed after check-in",
+		},
+		{
+			"a detail row deleted without a purge event",
+			[]string{"DELETE FROM visitor_detail WHERE visit_id = '" + id(1) + "'"},
+			"no purge event says why",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setup(t)
+			f.checkIn(t, 1, "Jane Doe", t0)
+			f.checkIn(t, 2, "Raj Patel", t0)
+			f.checkIn(t, 3, "Ana Silva", t0)
+			if report := f.verify(t, nil); !report.OK() {
+				t.Fatalf("before: %+v", report.Problems)
+			}
+			f.raw(t, tt.statements...)
+			report := f.verify(t, nil)
+			if report.OK() || !strings.Contains(strings.Join(report.Problems, "\n"), tt.want) {
+				t.Errorf("got %v, want a problem with %q", report.Problems, tt.want)
+			}
+		})
+	}
+}
+
+func TestVerifyAgainstARecordedHead(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	f.checkIn(t, 2, "Raj Patel", t0)
+	recorded, err := f.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.checkIn(t, 3, "Ana Silva", t0)
+
+	report := f.verify(t, &recorded)
+	if !report.OK() || report.Recorded == nil || !*report.Recorded {
+		t.Fatalf("the untouched chain: %+v", report)
+	}
+
+	// Someone who can write the file cuts the chain back to its first event.
+	// What is left is a whole chain, and Verify alone would pass it.
+	f.raw(t, "DROP TRIGGER event_no_delete",
+		"DELETE FROM event WHERE seq > 1",
+		"DELETE FROM visitor_detail WHERE visit_id <> '"+id(1)+"'")
+	if report := f.verify(t, nil); !report.OK() {
+		t.Fatalf("the shortened chain by itself: %+v", report.Problems)
+	}
+	report = f.verify(t, &recorded)
+	if report.OK() || *report.Recorded {
+		t.Errorf("against the recorded head: %+v", report)
+	}
+}
+
+func TestKioskEnrollment(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+
+	_, code, err := s.CreateKiosk(ctx, "NYC", "Lobby", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(code) != codeLength {
+		t.Errorf("code %q", code)
+	}
+	if _, err := s.Enroll(ctx, "WRONGCOD", t0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a wrong code: %v", err)
+	}
+	if _, err := s.Enroll(ctx, code, t0.Add(CodeLifetime+time.Second)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an expired code: %v", err)
+	}
+	token, err := s.Enroll(ctx, " "+strings.ToLower(code)+" ", t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Enroll(ctx, code, t0.Add(2*time.Minute)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a code used twice: %v", err)
+	}
+	k, err := s.KioskByToken(ctx, token)
+	if err != nil || k.Site != "NYC" || k.EnrolledAt.IsZero() {
+		t.Fatalf("kiosk %+v, %v", k, err)
+	}
+
+	// Only the hash of the token is in the file.
+	var stored string
+	if err := s.read.QueryRow("SELECT token_hash FROM kiosk WHERE id = ?", k.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == token || stored != hashSecret(token) {
+		t.Error("the token is stored as it is")
+	}
+
+	if err := s.RevokeKiosk(ctx, k.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.KioskByToken(ctx, token); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a revoked kiosk: %v", err)
+	}
+	if _, err := s.KioskByToken(ctx, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an empty token: %v", err)
+	}
+}
+
+func TestSessionsExpire(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	admin, err := s.SeeSourceUser(ctx, SourceOIDC, "subject-1", "admin@example.com", RoleAdministrator, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.CreateSession(ctx, admin, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user, err := s.Session(ctx, session, t0.Add(20*time.Minute)); err != nil || user.ID != admin.ID || user.Name != "admin@example.com" {
+		t.Fatalf("user %+v, %v", user, err)
+	}
+	// Seen at 20 minutes, so still alive at 45; idle from there on.
+	if _, err := s.Session(ctx, session, t0.Add(45*time.Minute)); err != nil {
+		t.Errorf("a session in use expired: %v", err)
+	}
+	if _, err := s.Session(ctx, session, t0.Add(45*time.Minute+SessionIdle)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an idle session: %v", err)
+	}
+
+	// A session kept busy still ends after the absolute limit.
+	busy, _ := s.CreateSession(ctx, admin, t0)
+	now := t0
+	for now.Sub(t0) < SessionAbsolute-SessionIdle {
+		now = now.Add(SessionIdle - time.Minute)
+		if _, err := s.Session(ctx, busy, now); err != nil {
+			t.Fatalf("at %s: %v", now.Sub(t0), err)
+		}
+	}
+	if _, err := s.Session(ctx, busy, t0.Add(SessionAbsolute)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a session past the absolute limit: %v", err)
+	}
+
+	gone, _ := s.CreateSession(ctx, admin, t0)
+	if err := s.DeleteSession(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Session(ctx, gone, t0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a deleted session: %v", err)
+	}
+	if err := s.ExpireSessions(ctx, t0.Add(SessionAbsolute)); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.read.QueryRow("SELECT COUNT(*) FROM admin_session").Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d sessions left, %v", left, err)
+	}
+}
+
+func TestSearchTreatsTheQueryAsText(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	f.checkIn(t, 2, "100% Real", t0)
+
+	for query, want := range map[string]int{"jane": 1, "%": 1, "_": 0, "acme": 2, "nobody": 0} {
+		list, err := f.Visits(ctx, Filter{Query: query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != want {
+			t.Errorf("query %q: %d visits, want %d", query, len(list), want)
+		}
+	}
+	if list, _ := f.Visits(ctx, Filter{From: t0.Add(time.Hour)}); len(list) != 0 {
+		t.Errorf("a later range: %d visits", len(list))
+	}
+	if list, _ := f.Visits(ctx, Filter{Site: "PIT"}); len(list) != 0 {
+		t.Errorf("another site: %d visits", len(list))
+	}
+}
+
+func TestSnapshotIsAWholeDatabase(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	path := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := f.Snapshot(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copied.Close()
+	report, err := copied.Verify(ctx, nil)
+	if err != nil || !report.OK() || report.Events != 1 {
+		t.Errorf("the snapshot: %+v, %v", report, err)
+	}
+}
+
+func TestMigrationsAreNumberedInOrder(t *testing.T) {
+	list, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) == 0 {
+		t.Fatal("no migrations")
+	}
+	for i, m := range list {
+		if m.version != i+1 {
+			t.Errorf("%s has number %d at place %d", m.name, m.version, i+1)
+		}
+	}
+}

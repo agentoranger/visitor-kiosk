@@ -1,0 +1,38 @@
+{{define "content"}}
+{{if .Ran}}
+{{if .Report.OK}}
+<p class="ok" role="status">The record is whole: {{.Report.Events}} events, every link of the chain and every visitor's details as they were written.{{if .Recorded}} It still contains the recorded head.{{end}}</p>
+{{else}}
+<div class="problem" role="alert">
+  <p>The record failed its check: {{.Report.Total}} {{if eq .Report.Total 1}}problem{{else}}problems{{end}} in {{.Report.Events}} events.</p>
+  <ul>
+    {{range .Report.Problems}}<li>{{.}}</li>
+    {{end}}
+  </ul>
+  {{if gt .Report.Total (len .Report.Problems)}}<p>Only the first {{len .Report.Problems}} are listed.</p>{{end}}
+</div>
+{{end}}
+{{end}}
+
+<section class="card">
+<h2>The head of the chain</h2>
+<dl>
+  <dt>Event</dt><dd><code>{{.Head.Seq}}</code></dd>
+  <dt>Hash</dt><dd><code>{{.Head.Hash}}</code></dd>
+</dl>
+<p class="note">Every event's hash covers the one before it, so these two values stand for the whole record up to now. Someone who can write the database file could rebuild the chain after a change; a head written down where this server cannot reach it is what shows that. The service also logs the head once a day.</p>
+</section>
+
+<section class="card">
+<h2>Verify</h2>
+<form method="post" action="/admin/verify">
+  <p class="note">Verify checks every link of the chain, every visitor's details against their check-in, and that details are missing only where a purge says so. To compare with a head recorded earlier, enter it; otherwise leave both empty.</p>
+  <div class="filters">
+    <label>Recorded event <input name="seq" inputmode="numeric" value="{{.Seq}}"></label>
+    <label class="grow">Recorded hash <input name="hash" size="64" maxlength="64" spellcheck="false" value="{{.Hash}}"></label>
+    <button class="primary">{{icon "verified"}}<span>Verify</span></button>
+  </div>
+  {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+</form>
+</section>
+{{end}}

@@ -1,0 +1,77 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}} - {{.Organization}}</title>
+<link rel="icon" href="{{.Static}}/icon.svg">
+<link rel="stylesheet" href="{{.Styles}}/admin.css">
+</head>
+<body class="{{if .User}}app{{else}}door{{end}}">
+{{if .User}}
+<aside class="side">
+  <a class="brand" href="/admin/">{{icon "badge"}}<span><strong>{{.Organization}}</strong><small>Front desk</small></span></a>
+  {{if not .Held}}
+  <nav aria-label="Staff">
+    <a href="/admin/"{{if eq .Section "home"}} aria-current="page"{{end}}>{{icon "home"}}<span>Home</span></a>
+    <a href="/admin/visits"{{if eq .Section "visits"}} aria-current="page"{{end}}>{{icon "visitor-log"}}<span>Visits</span></a>
+    <a href="/admin/expected"{{if eq .Section "expected"}} aria-current="page"{{end}}>{{icon "expected"}}<span>Expected</span></a>
+    {{if .Administrator}}
+    <h2>Lobby</h2>
+    <a href="/admin/sites"{{if eq .Section "sites"}} aria-current="page"{{end}}>{{icon "location"}}<span>Sites</span></a>
+    <a href="/admin/kiosks"{{if eq .Section "kiosks"}} aria-current="page"{{end}}>{{icon "kiosk"}}<span>Kiosks</span></a>
+    <a href="/admin/nda"{{if eq .Section "nda"}} aria-current="page"{{end}}>{{icon "agreement"}}<span>NDA text</span></a>
+    <h2>Record</h2>
+    <a href="/admin/verify"{{if eq .Section "verify"}} aria-current="page"{{end}}>{{icon "verified"}}<span>Verify</span></a>
+    <a href="/admin/backup"{{if eq .Section "backup"}} aria-current="page"{{end}}>{{icon "backup"}}<span>Backups</span></a>
+    <h2>Access</h2>
+    <a href="/admin/users"{{if eq .Section "users"}} aria-current="page"{{end}}>{{icon "roles"}}<span>Users</span></a>
+    <a href="/admin/sources"{{if eq .Section "sources"}} aria-current="page"{{end}}>{{icon "sso"}}<span>Sign-in</span></a>
+    <h2>Installation</h2>
+    <a href="/admin/settings"{{if eq .Section "settings"}} aria-current="page"{{end}}>{{icon "settings"}}<span>Settings</span></a>
+    <a href="/admin/appearance"{{if eq .Section "appearance"}} aria-current="page"{{end}}>{{icon "branding"}}<span>Appearance</span></a>
+    <h2>System</h2>
+    <a href="/admin/web"{{if eq .Section "web"}} aria-current="page"{{end}}>{{icon "api"}}<span>Web server</span></a>
+    <a href="/admin/certificate"{{if eq .Section "certificate"}} aria-current="page"{{end}}>{{icon "lock"}}<span>Certificate</span></a>
+    <a href="/admin/updates"{{if eq .Section "updates"}} aria-current="page"{{end}}>{{icon "sync"}}<span>Updates</span></a>
+    <a href="/admin/database"{{if eq .Section "database"}} aria-current="page"{{end}}>{{icon "storage"}}<span>Database</span></a>
+    {{end}}
+  </nav>
+  {{end}}
+  <form class="me" method="post" action="/admin/logout">
+    {{if .Account}}<a href="/admin/account"{{if eq .Section "account"}} aria-current="page"{{end}}>{{icon "id-card"}}<span>{{.User}}</span></a>{{else}}<span class="who">{{icon "id-card"}}<span>{{.User}}</span></span>{{end}}
+    <button>{{icon "sign-out"}}<span>Sign out</span></button>
+  </form>
+</aside>
+<div class="body">
+<header class="top"><h1>{{.Title}}</h1></header>
+{{range .Alerts}}<p class="alert" role="alert">{{.}}</p>
+{{end}}
+{{with .Notice}}<p class="notice">{{.}}</p>
+{{end}}
+{{range .Undecided}}<p class="notice">{{.Text}} <a href="{{.Link}}">{{.LinkText}}</a></p>
+{{end}}<main>
+{{template "content" .Page}}
+</main>
+</div>
+{{else}}
+<main class="card">
+<p class="brand">{{icon "badge"}}<span><strong>{{.Organization}}</strong><small>Front desk</small></span></p>
+<h1>{{.Title}}</h1>
+{{template "content" .Page}}
+</main>
+<aside class="art" aria-hidden="true">
+  <p>Every guest welcomed, every visit on the record.</p>
+  <div>{{icon "sign-in"}}{{icon "visitor"}}{{icon "agreement"}}{{icon "badge"}}{{icon "expected"}}{{icon "verified"}}</div>
+</aside>
+{{end}}
+</body>
+</html>
+{{end}}
+{{define "answer"}}
+{{if .Waiting}}<p class="notice" role="status">A change is waiting for the container's own run, which looks every minute. Load this page again to see what it answered.</p>
+{{else if .Problem}}<p class="problem" role="alert">{{.Problem}}{{with .When}} <small>({{.}})</small>{{end}}</p>
+{{else if .Never}}<p class="notice">The container's own run has not answered yet. On a new installation it does within a minute. On one that came from an earlier release it starts with the next update run, and until then a change made here waits.</p>
+{{end}}
+{{end}}

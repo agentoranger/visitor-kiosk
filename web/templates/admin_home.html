@@ -1,0 +1,67 @@
+{{define "content"}}
+{{if .Steps}}
+<section class="card">
+<h2>Getting set up</h2>
+<p class="note">{{.StepsDone}} of {{len .Steps}} done. This list goes away once every step is.</p>
+<ol class="steps">
+  {{range .Steps}}<li{{if .Done}} class="done"{{end}}>{{if .Done}}{{icon "complete"}}{{else}}{{icon "wait"}}{{end}}<span>{{.Text}}</span>{{if not .Done}} <a href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
+  {{end}}
+</ol>
+</section>
+{{end}}
+
+{{if .NoSites}}
+{{if not .Steps}}<section class="card empty">{{icon "location"}}<p class="note">No site is assigned to you yet. An Administrator assigns a Host's sites on the Users page.</p></section>{{end}}
+{{else}}
+<p class="lead">{{.Day}}</p>
+<div class="tiles">
+  <a class="tile" href="/admin/visits">{{icon "occupancy"}}<strong>{{.Here}}</strong><span>on site now</span></a>
+  <a class="tile" href="/admin/visits">{{icon "visitors"}}<strong>{{.Today}}</strong><span>checked in today</span></a>
+  <a class="tile" href="/admin/expected">{{icon "expected"}}<strong>{{.Expected}}</strong><span>still expected today</span></a>
+</div>
+
+<div class="columns">
+<section class="card">
+<h2>Latest visits</h2>
+{{if .Recent}}
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Checked in</th><th>Name</th><th>Visiting</th><th>State</th></tr>
+  </thead>
+  <tbody>
+    {{range .Recent}}
+    <tr>
+      <td><a href="/admin/visits/{{.ID}}">{{.When}}</a></td>
+      {{if .Purged}}<td colspan="2" class="note">Details purged</td>{{else}}<td>{{.Name}}</td><td>{{.Host}}</td>{{end}}
+      <td>{{.State}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+<p class="actions"><a href="/admin/visits">Search every visit</a></p>
+{{else}}
+<p class="note">Nobody has checked in yet.</p>
+{{end}}
+</section>
+
+<section class="card">
+<h2>Today by site</h2>
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Site</th><th>On site</th><th>Checked in</th><th>Expected</th></tr>
+  </thead>
+  <tbody>
+    {{range .Sites}}
+    <tr><td>{{.Site.Label}}</td><td>{{.Here}}</td><td>{{.Today}}</td><td>{{.Expected}}</td></tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+<p class="actions"><a class="button" href="/admin/expected">{{icon "invite"}}<span>Expect a guest</span></a></p>
+</section>
+</div>
+{{end}}
+{{end}}

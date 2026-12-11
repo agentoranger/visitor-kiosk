@@ -1,0 +1,982 @@
+// Command driver plays the parts around the kiosk in the lab's end-to-end
+// run. It runs in the builder and is never part of a release.
+//
+//	driver idp                          the stand-in for Entra ID, until stopped
+//	driver directory                    the stand-in for Active Directory, until stopped
+//	driver repository                   the repository over HTTP, for whoever asks, until stopped
+//	driver play SCENE KIOSK [ARGUMENT]  an admin's browser and a lobby tablet
+//
+// KIOSK is the address of the kiosk container. The driver reaches it under
+// the name its certificate carries, and trusts the lab's authority only. A
+// scene that finds something wrong says what and exits with 1.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata" // the builder may hold no time zone data
+
+	"github.com/agentoranger/visitor-kiosk/internal/ldaptest"
+	"github.com/agentoranger/visitor-kiosk/internal/oidctest"
+)
+
+// The lab's fixed names. scripts/lab/e2e-builder.sh makes what they point at.
+const (
+	lab       = "/srv/e2e"
+	kioskHost = "visitor.lab.test"
+	idpHost   = "idp.lab.test"
+	idpPort   = "8443"
+	// repositoryPort is where the repository is read without a key.
+	repositoryPort = "8080"
+	adServer       = "ad.lab.test"
+	zone           = "America/New_York"
+
+	guest = "Ada Lovelace"
+	// The guest a Host expects, who checks in without typing their details.
+	expectedGuest = "Margaret Hamilton"
+	ndaText       = "The lab's agreement: what a guest sees here stays here."
+)
+
+func main() {
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "idp":
+		idp()
+	case len(os.Args) == 2 && os.Args[1] == "repository":
+		repository()
+	case len(os.Args) == 2 && os.Args[1] == "directory":
+		directory()
+	case len(os.Args) >= 4 && os.Args[1] == "play":
+		play(os.Args[2], os.Args[3], os.Args[4:])
+	default:
+		fail("usage: driver idp | driver directory | driver repository | driver play SCENE KIOSK [ARGUMENT]")
+	}
+}
+
+func fail(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "driver: "+format+"\n", args...)
+	os.Exit(1)
+}
+
+func must(err error) {
+	if err != nil {
+		fail("%v", err)
+	}
+}
+
+func want(ok bool, format string, args ...any) {
+	if !ok {
+		fail(format, args...)
+	}
+}
+
+func say(format string, args ...any) {
+	fmt.Printf("driver: "+format+"\n", args...)
+}
+
+// state reads a file the run keeps between scenes, and keep writes one.
+func state(name string) string {
+	body, err := os.ReadFile(filepath.Join(lab, "state", name))
+	must(err)
+	return string(body)
+}
+
+func keep(name, body string) {
+	must(os.WriteFile(filepath.Join(lab, "state", name), []byte(body), 0o600))
+}
+
+// repository serves the lab's repository to anyone, as a public one is
+// served: its files as they lie, which is all a fetch without a key needs.
+func repository() {
+	files := http.FileServer(http.Dir(filepath.Join(lab, "visitor.git")))
+	server := &http.Server{Addr: ":" + repositoryPort, Handler: http.StripPrefix("/visitor.git/", files), ReadHeaderTimeout: 5 * time.Second}
+	must(server.ListenAndServe())
+}
+
+// idp serves the stand-in provider over HTTPS, under the issuer the kiosk's
+// settings name. It signs in whoever asks as the lab's one admin.
+func idp() {
+	provider, err := oidctest.New("lab-client", state("client-secret"), "https://"+kioskHost+"/admin/callback")
+	must(err)
+	provider.Issuer = "https://" + net.JoinHostPort(idpHost, idpPort)
+	provider.User = "admin@lab.test"
+	provider.Name = "Lab Admin"
+	provider.Roles = []string{entraAdmins}
+	server := &http.Server{Addr: ":" + idpPort, Handler: provider.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	must(server.ListenAndServeTLS(filepath.Join(lab, "pki", "idp.pem"), filepath.Join(lab, "pki", "idp.key")))
+}
+
+// The lab's Active Directory: the account the kiosk reads it with, the two
+// groups that may sign in, a group inside each, and one person in each of
+// the inner groups.
+const (
+	entraAdmins = "Admin"
+	entraHosts  = "Host"
+
+	adBase    = "DC=lab,DC=test"
+	adReader  = "CN=svc-visitor,OU=Service," + adBase
+	adAdmins  = "CN=Kiosk Admins,OU=Groups," + adBase
+	adHosts   = "CN=Kiosk Hosts,OU=Groups," + adBase
+	adStaff   = "CN=IT Staff,OU=Groups," + adBase
+	adDesk    = "CN=Reception,OU=Groups," + adBase
+	adSite    = "CN=Lab Staff,OU=Groups," + adBase
+	adCrew    = "CN=Lab Engineers,OU=Groups," + adBase
+	adAdmin   = "ann"
+	adHost    = "hal"
+	adHostIs  = "Hal Host"
+	adGuestOf = "Grace Hopper"
+)
+
+// directory serves the stand-in for Active Directory over LDAPS, under
+// the name its certificate carries. Everyone in it has the lab's one
+// directory password; the reading account has its own.
+func directory() {
+	certificate, err := tls.LoadX509KeyPair(filepath.Join(lab, "pki", "ad.pem"), filepath.Join(lab, "pki", "ad.key"))
+	must(err)
+	listener, err := tls.Listen("tcp", ":636", &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
+	must(err)
+	password := state("directory-password")
+	person := func(account, name string, groups ...string) ldaptest.Entry {
+		return ldaptest.User("CN="+name+",OU=People,"+adBase, account, name, password, groups...)
+	}
+	ldaptest.Serve(listener,
+		ldaptest.User(adReader, "svc-visitor", "The reader", state("reader-password")),
+		ldaptest.Group(adAdmins), ldaptest.Group(adHosts), ldaptest.Group(adStaff, adAdmins), ldaptest.Group(adDesk, adHosts),
+		// The people the tablet at LAB suggests: a group, and one inside it.
+		ldaptest.Group(adSite), ldaptest.Group(adCrew, adSite),
+		person("alan", "Alan Turing", adSite),
+		person("katherine", "Katherine Johnson", adCrew),
+		person(adAdmin, "Ann Admin", adStaff),
+		person(adHost, adHostIs, adDesk),
+		person("grace", adGuestOf, adDesk),
+		person("nora", "Nora Nobody"),
+	)
+	select {}
+}
+
+// browser is one device: an admin's browser, which follows redirects, or a
+// tablet, which shows where it was sent.
+type browser struct {
+	client *http.Client
+}
+
+// trust is the lab's authority and nothing else.
+func trust() *x509.CertPool {
+	pool := x509.NewCertPool()
+	want(pool.AppendCertsFromPEM([]byte(readFile(filepath.Join(lab, "pki", "ca.pem")))), "the lab's authority is not a certificate")
+	return pool
+}
+
+func readFile(path string) string {
+	body, err := os.ReadFile(path)
+	must(err)
+	return string(body)
+}
+
+// dialer sends the lab's two names to where they live.
+func dialer(kiosk string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		switch host {
+		case kioskHost:
+			host = kiosk
+		case idpHost:
+			host = "127.0.0.1"
+		}
+		return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, net.JoinHostPort(host, port))
+	}
+}
+
+func newBrowser(kiosk string, follow bool) *browser {
+	jar, err := cookiejar.New(nil)
+	must(err)
+	client := &http.Client{
+		Jar:     jar,
+		Timeout: 5 * time.Minute,
+		Transport: &http.Transport{
+			DialContext:        dialer(kiosk),
+			TLSClientConfig:    &tls.Config{RootCAs: trust()},
+			ForceAttemptHTTP2:  true,
+			DisableCompression: true,
+		},
+	}
+	if !follow {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return &browser{client: client}
+}
+
+// page is an answer with its body read.
+type page struct {
+	*http.Response
+	body string
+}
+
+func (b *browser) do(method, path, contentType string, body io.Reader, header ...string) page {
+	target := path
+	if strings.HasPrefix(path, "/") {
+		target = "https://" + kioskHost + path
+	}
+	req, err := http.NewRequest(method, target, body)
+	must(err)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	resp, err := b.client.Do(req)
+	must(err)
+	defer resp.Body.Close()
+	text, err := io.ReadAll(resp.Body)
+	must(err)
+	return page{Response: resp, body: string(text)}
+}
+
+// stay is the same browser, its cookies included, that does not go where
+// an answer sends it.
+func (b *browser) stay() *browser {
+	client := *b.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &browser{client: &client}
+}
+
+func (b *browser) get(path string, header ...string) page {
+	return b.do(http.MethodGet, path, "", nil, header...)
+}
+
+func (b *browser) post(path string, form url.Values, header ...string) page {
+	return b.do(http.MethodPost, path, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), header...)
+}
+
+func (b *browser) json(method, path string, body any) page {
+	encoded, err := json.Marshal(body)
+	must(err)
+	return b.do(method, path, "application/json", bytes.NewReader(encoded))
+}
+
+// health is the body of the kiosk's one status route.
+type health struct {
+	Status  string   `json:"status"`
+	Version string   `json:"version"`
+	NDA     int64    `json:"nda"`
+	Alerts  []string `json:"alerts"`
+}
+
+// ask reads the status route. A kiosk that is restarting answers nothing,
+// which is not a failure of the scene.
+func (b *browser) ask() (health, bool) {
+	req, err := http.NewRequest(http.MethodGet, "https://"+kioskHost+"/healthz", nil)
+	must(err)
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return health{}, false
+	}
+	defer resp.Body.Close()
+	var h health
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&h) != nil {
+		return health{}, false
+	}
+	return h, true
+}
+
+// until asks the status route every two seconds until it answers as wanted.
+func (b *browser) until(patience time.Duration, what string, wanted func(health) bool) health {
+	deadline := time.Now().Add(patience)
+	var last health
+	for {
+		h, ok := b.ask()
+		if ok && wanted(h) {
+			return h
+		}
+		if ok {
+			last = h
+		}
+		if time.Now().After(deadline) {
+			fail("after %s the kiosk still does not answer %s; its last answer: %+v", patience, what, last)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// The first account of a fresh installation, as the service makes it.
+const firstAccount, defaultPassword = "admin", "password"
+
+// signIn signs the browser in as the first account, or goes on with the
+// session an earlier scene kept, as a person's browser does: the service
+// takes five sign-ins of one name in ten minutes, and the run has more
+// scenes than that.
+func (b *browser) signIn() {
+	at := &url.URL{Scheme: "https", Host: kioskHost, Path: "/"}
+	if kept, err := os.ReadFile(filepath.Join(lab, "state", "session")); err == nil {
+		b.client.Jar.SetCookies(at, []*http.Cookie{{Name: "__Host-admin", Value: string(kept), Path: "/", Secure: true}})
+		if p := b.stay().get("/admin/visits"); p.StatusCode == http.StatusOK {
+			return
+		}
+	}
+	b.signInAnew()
+	for _, cookie := range b.client.Jar.Cookies(at) {
+		if cookie.Name == "__Host-admin" {
+			keep("session", cookie.Value)
+		}
+	}
+}
+
+// signInAnew signs in with the name and the password. Where the account
+// still has the default password, the browser does what a person has to
+// before any other page opens: it chooses another, which is the lab's.
+func (b *browser) signInAnew() {
+	form := func(password string) url.Values {
+		return url.Values{"name": {firstAccount}, "password": {password}}
+	}
+	labs := state("admin-password")
+	p := b.stay().post("/admin/login", form(labs))
+	want(p.StatusCode == http.StatusSeeOther || p.StatusCode == http.StatusUnauthorized, "the first account's sign-in answers %d: %s", p.StatusCode, p.body)
+	if p.StatusCode == http.StatusUnauthorized {
+		p = b.stay().post("/admin/login", form(defaultPassword))
+		want(p.StatusCode == http.StatusSeeOther, "the first account's sign-in with the default password answers %d: %s", p.StatusCode, p.body)
+		for _, path := range []string{"/admin/visits", "/admin/backup", "/admin/users"} {
+			p = b.stay().get(path)
+			want(p.StatusCode == http.StatusSeeOther && p.Header.Get("Location") == "/admin/account",
+				"with the default password, %s answers %d to %q", path, p.StatusCode, p.Header.Get("Location"))
+		}
+		p = b.post("/admin/account", url.Values{"action": {"password"}, "current": {defaultPassword}, "new": {labs}, "again": {labs}})
+		want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "The password is changed"), "choosing a password answers %d: %s", p.StatusCode, p.body)
+		say("the first account signed in with the default password and had to choose its own")
+	}
+	p = b.get("/admin/visits")
+	want(p.StatusCode == http.StatusOK && p.Request.URL.Path == "/admin/visits", "the sign-in ended at %s with %d: %s", p.Request.URL, p.StatusCode, p.body)
+}
+
+// signInWithMicrosoft takes a browser through the provider and back.
+func (b *browser) signInWithMicrosoft() {
+	p := b.get("/admin/login/oidc")
+	want(p.StatusCode == http.StatusOK && p.Request.URL.Path == "/admin/" && p.Request.URL.Host == kioskHost,
+		"the sign-in ended at %s with %d: %s", p.Request.URL, p.StatusCode, p.body)
+}
+
+// find returns what a pattern matches in a page, as the browser would show
+// it: the page's own escaping of a + or a quote is undone.
+func find(body, pattern, what string) []string {
+	m := regexp.MustCompile(pattern).FindStringSubmatch(body)
+	want(m != nil, "the page does not show %s:\n%s", what, body)
+	for i := range m {
+		m[i] = html.UnescapeString(m[i])
+	}
+	return m
+}
+
+// head reads the head of the chain from the Verify page.
+func head(body string) (seq int64, hash string) {
+	m := find(body, `<dt>Event</dt><dd><code>(\d+)</code></dd>\s*<dt>Hash</dt><dd><code>([0-9a-f]{64})</code>`, "the head of the chain")
+	seq, err := strconv.ParseInt(m[1], 10, 64)
+	must(err)
+	return seq, m[2]
+}
+
+func visitID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// backupForm is the backup page's form with nothing chosen.
+func backupForm(schedule, at, destination string) url.Values {
+	return url.Values{
+		"schedule": {schedule}, "time": {at}, "destination": {destination},
+		"ssh_host": {""}, "ssh_port": {"22"}, "ssh_user": {""}, "ssh_folder": {""},
+		"smb_server": {""}, "smb_share": {""}, "smb_folder": {""}, "smb_user": {""}, "smb_domain": {""},
+	}
+}
+
+// backedUp waits for the scheduler to make a backup to the destination, and
+// fails as soon as the page shows one that failed.
+func (b *browser) backedUp(destination string, patience time.Duration) {
+	deadline := time.Now().Add(patience)
+	for {
+		p := b.get("/admin/backup")
+		want(p.StatusCode == http.StatusOK, "the backup page answers %d", p.StatusCode)
+		if strings.Contains(p.body, "It failed:") {
+			fail("the backup failed: %s", find(p.body, `It failed: ([^<]*)`, "the reason")[1])
+		}
+		if strings.Contains(p.body, "It worked.") &&
+			strings.Contains(strings.ToLower(find(p.body, `<dt>Destination</dt><dd>([^<]*)</dd>`, "the destination")[1]), destination) {
+			return
+		}
+		if time.Now().After(deadline) {
+			fail("after %s the scheduler made no backup to %s", patience, destination)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+func play(scene, kiosk string, args []string) {
+	admin := newBrowser(kiosk, true)
+	tablet := newBrowser(kiosk, false)
+	argument := ""
+	if len(args) > 0 {
+		argument = args[0]
+	}
+	switch scene {
+	case "health":
+		// health KIOSK VERSION ALERTS: waits for the kiosk to answer as a
+		// release of that tag with exactly those alerts ("none" for none).
+		want(len(args) == 2, "usage: driver play health KIOSK VERSION ALERTS")
+		alerts := []string{}
+		if args[1] != "none" {
+			alerts = strings.Split(args[1], ",")
+		}
+		h := admin.until(2*time.Minute, "as "+argument+" with the alerts "+args[1], func(h health) bool {
+			return strings.HasPrefix(h.Version, argument+"-") && slices.Equal(h.Alerts, alerts)
+		})
+		say("the kiosk answers as %s, alerts %v", h.Version, h.Alerts)
+	case "setup":
+		// The first sign-in of a new installation, and what it is refused
+		// until then.
+		p := admin.stay().post("/admin/login", url.Values{"name": {firstAccount}, "password": {"not the password"}})
+		want(p.StatusCode == http.StatusUnauthorized, "a wrong password answers %d", p.StatusCode)
+		admin.signIn()
+		p = admin.stay().post("/admin/login", url.Values{"name": {firstAccount}, "password": {defaultPassword}})
+		want(p.StatusCode == http.StatusUnauthorized, "the default password still signs in: %d", p.StatusCode)
+		p = admin.get("/admin/account")
+		want(strings.Contains(p.body, `class="qr"`) && strings.Contains(p.body, `class="key"`), "the account page offers no second factor:\n%s", p.body)
+		admin.until(time.Minute, "without the default password's alert", func(h health) bool { return !slices.Contains(h.Alerts, "default_password") })
+	case "web":
+		webServer(admin, kiosk)
+	case "update":
+		// update KIOSK VERSION: asked for on the Updates page.
+		updates(admin, argument)
+	case "sources":
+		sources(admin, kiosk)
+	case "first":
+		first(admin, tablet, kiosk, argument)
+	case "ssh":
+		// The key is on the target now: turning the schedule on makes the
+		// first backup within a minute.
+		admin.signIn()
+		form := backupForm("daily", "00:00", "ssh")
+		form.Set("ssh_host", argument)
+		form.Set("ssh_user", "backup")
+		form.Set("ssh_folder", "backups")
+		p := admin.post("/admin/backup", form)
+		want(p.StatusCode == http.StatusOK, "saving the schedule answers %d: %s", p.StatusCode, p.body)
+		admin.backedUp("ssh", 100*time.Second)
+		p = admin.get("/admin/backup")
+		want(strings.Contains(p.body, "<code>"+argument+" ") && strings.Contains(p.body, " SHA256:"), "the page does not show the target's host key:\n%s", p.body)
+		want(!strings.Contains(p.body, "Backups are off") && !strings.Contains(p.body, "Backups stay in this container"),
+			"the notice is still shown with a destination set")
+		say("a scheduled backup went to %s over SSH", argument)
+	case "smb":
+		// The time of day is the next minute on the site's clock, so this
+		// backup is one the schedule itself starts.
+		admin.signIn()
+		site, err := time.LoadLocation(zone)
+		must(err)
+		at := time.Now().In(site).Add(time.Minute)
+		if at.Second() > 45 {
+			at = at.Add(time.Minute)
+		}
+		form := backupForm("daily", at.Format("15:04"), "smb")
+		form.Set("smb_server", argument)
+		form.Set("smb_share", "kiosk")
+		form.Set("smb_folder", "from-kiosk")
+		form.Set("smb_user", "backup")
+		form.Set("smb_password", state("smb-password"))
+		p := admin.post("/admin/backup", form)
+		want(p.StatusCode == http.StatusOK, "saving the destination answers %d: %s", p.StatusCode, p.body)
+		want(!strings.Contains(p.body, state("smb-password")), "the page shows the SMB password")
+		admin.backedUp("smb", 4*time.Minute)
+		h := admin.until(90*time.Second, "without alerts", func(h health) bool { return len(h.Alerts) == 0 })
+		say("a backup scheduled for %s went to %s over SMB; alerts %v", at.Format("15:04"), argument, h.Alerts)
+	case "download":
+		admin.signIn()
+		p := admin.get("/admin/backup/download")
+		want(p.StatusCode == http.StatusOK && strings.HasPrefix(p.body, "SQLite format 3\x00"),
+			"the download answers %d and %d bytes that are no database", p.StatusCode, len(p.body))
+		want(strings.Contains(p.Header.Get("Content-Disposition"), "attachment"), "the download is not an attachment")
+		say("the download is a database of %d bytes", len(p.body))
+	case "restore":
+		restore(admin, kiosk, argument)
+	case "reset":
+		admin.signIn()
+		p := admin.post("/admin/backup/reset", url.Values{"confirm": {"not-the-name"}})
+		want(p.StatusCode != http.StatusAccepted, "a reset with the wrong name typed was accepted")
+		p = admin.post("/admin/backup/reset", url.Values{"confirm": {kioskHost}})
+		want(p.StatusCode == http.StatusAccepted, "the reset answers %d: %s", p.StatusCode, p.body)
+		admin.until(time.Minute, "with an empty record", func(h health) bool { return h.NDA == 0 })
+		admin.signIn()
+		p = admin.post("/admin/verify", url.Values{})
+		want(strings.Contains(p.body, "The record is whole"), "after the reset the record is not whole:\n%s", p.body)
+		seq, _ := head(p.body)
+		want(seq == 1, "after the reset the chain holds %d events, not the one that says it happened", seq)
+		say("the reset left one event, and the service came back by itself")
+	default:
+		fail("unknown scene %s", scene)
+	}
+}
+
+// first is a day at the kiosk on a new installation: what the transport
+// does, an admin setting it up, a guest checking in and out, and the record
+// of it. It ends with SSH chosen for backups, so that the page shows the key
+// to install on the target.
+func first(admin, tablet *browser, kiosk, target string) {
+	h := admin.until(time.Minute, "healthy", func(h health) bool { return h.Status == "ok" })
+
+	// The transport: HTTP/2 over TLS 1.3 only, the hardening headers on what
+	// Caddy passes through, compression by Caddy, and port 80 only redirects.
+	p := admin.get("/")
+	want(p.ProtoMajor == 2 && p.TLS != nil && p.TLS.Version == tls.VersionTLS13, "the page came over %s, TLS %x", p.Proto, p.TLS.Version)
+	for _, name := range []string{"Strict-Transport-Security", "Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "Permissions-Policy"} {
+		want(p.Header.Get(name) != "", "the page has no %s header", name)
+	}
+	old, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", net.JoinHostPort(kiosk, "443"),
+		&tls.Config{RootCAs: trust(), ServerName: kioskHost, MaxVersion: tls.VersionTLS12})
+	if err == nil {
+		old.Close()
+		fail("the kiosk accepts TLS 1.2")
+	}
+	for _, encoding := range []string{"zstd", "gzip"} {
+		p = admin.get("/static/"+h.Version+"/kiosk.js", "Accept-Encoding", encoding)
+		want(p.StatusCode == http.StatusOK && p.Header.Get("Content-Encoding") == encoding,
+			"kiosk.js asked for as %s came as %q with %d", encoding, p.Header.Get("Content-Encoding"), p.StatusCode)
+		want(strings.Contains(p.Header.Get("Cache-Control"), "immutable"), "kiosk.js is not served as immutable")
+	}
+	plain := &http.Client{
+		Transport:     &http.Transport{DialContext: dialer(kiosk)},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       10 * time.Second,
+	}
+	resp, err := plain.Get("http://" + kioskHost + "/admin/visits?q=x")
+	must(err)
+	resp.Body.Close()
+	want(resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") == "https://"+kioskHost+"/admin/visits?q=x",
+		"port 80 answers %d to %q", resp.StatusCode, resp.Header.Get("Location"))
+
+	// A tablet nobody enrolled gets the attention page and no data.
+	p = tablet.get("/api/visits/open")
+	want(p.StatusCode == http.StatusUnauthorized, "an unenrolled tablet's list answers %d", p.StatusCode)
+	p = tablet.get("/admin/visits")
+	want(p.StatusCode == http.StatusSeeOther && !strings.Contains(p.body, "<table"), "the admin pages answer %d without a sign-in", p.StatusCode)
+
+	// Entra ID's stand-in signs an Administrator in as well.
+	newBrowser(kiosk, true).signInWithMicrosoft()
+
+	// The admin: sign in, publish the agreement, make a code for the tablet.
+	admin = newBrowser(kiosk, true)
+	admin.signIn()
+	p = admin.get("/admin/visits")
+	want(strings.Contains(p.body, "Backups are off. Visit records exist only in this container."), "a new installation does not say that backups are off")
+	p = admin.post("/admin/nda", url.Values{"text": {ndaText}})
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "agreement"), "publishing the agreement answers %d: %s", p.StatusCode, p.body)
+	p = admin.post("/admin/kiosks", url.Values{"site": {"LAB"}, "label": {"Front lobby"}})
+	code := find(p.body, `<code class="big">([^<]+)</code>`, "the one-time code")[1]
+
+	// The tablet: enroll, check a guest in, out, back in by Undo, and out.
+	p = tablet.post("/enroll", url.Values{"code": {code}})
+	want(p.StatusCode == http.StatusSeeOther && p.Header.Get("Location") == "/", "enrolling answers %d to %q", p.StatusCode, p.Header.Get("Location"))
+	p = tablet.get("/")
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "kiosk.js"), "the enrolled tablet gets no kiosk page: %d", p.StatusCode)
+	h, ok := admin.ask()
+	want(ok && h.NDA != 0, "the status route names no agreement: %+v", h)
+	id := visitID()
+	p = tablet.json(http.MethodPut, "/api/visits/"+id, map[string]any{
+		"nda": h.NDA, "name": guest, "company": "Analytical Engines", "email": "ada@example.com",
+		"host": "Charles Babbage", "purpose": "The lab's end-to-end run", "us_person": true,
+	})
+	want(p.StatusCode == http.StatusCreated, "the check-in answers %d: %s", p.StatusCode, p.body)
+	p = tablet.get("/api/visits/open")
+	want(strings.Contains(p.body, id) && strings.Contains(p.body, `"first":"Ada"`) && !strings.Contains(p.body, "Lovelace"),
+		"the check-out list is not the visit's id, first name and initial: %s", p.body)
+	p = tablet.do(http.MethodPost, "/api/visits/"+id+"/checkout", "", nil)
+	want(p.StatusCode/100 == 2, "the check-out answers %d: %s", p.StatusCode, p.body)
+	p = tablet.do(http.MethodPost, "/api/visits/"+id+"/checkout/undo", "", nil)
+	want(p.StatusCode/100 == 2, "the undo answers %d: %s", p.StatusCode, p.body)
+	p = tablet.get("/api/visits/open")
+	want(strings.Contains(p.body, id), "the visit is not open again after Undo: %s", p.body)
+	p = tablet.do(http.MethodPost, "/api/visits/"+id+"/checkout", "", nil)
+	want(p.StatusCode/100 == 2, "the second check-out answers %d: %s", p.StatusCode, p.body)
+
+	// The record, as the admin sees it, and the head of its chain.
+	p = admin.get("/admin/visits?q=Lovelace")
+	want(strings.Contains(p.body, guest) && strings.Contains(p.body, id), "the search does not find the visit:\n%s", p.body)
+	p = admin.get("/admin/visits/" + id)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "what a guest sees here stays here"), "the visit's page does not show the agreement's text")
+	p = admin.get("/admin/export.csv?q=Lovelace")
+	want(strings.Contains(p.Header.Get("Content-Type"), "text/csv") && strings.Contains(p.body, guest), "the export does not hold the visit: %s", p.body)
+	p = admin.post("/admin/verify", url.Values{})
+	want(strings.Contains(p.body, "The record is whole"), "the record is not whole:\n%s", p.body)
+	keep("visit", id)
+	cookies := tablet.client.Jar.Cookies(&url.URL{Scheme: "https", Host: kioskHost, Path: "/"})
+	want(len(cookies) == 1, "the tablet holds %d cookies", len(cookies))
+	keep("tablet", cookies[0].Name+"="+cookies[0].Value)
+
+	// A Host of the directory sees the visits of their sites and no other's,
+	// and none of an Administrator's pages.
+	p = admin.get("/admin/users")
+	hostUser := "/admin/users/" + find(p.body, regexp.QuoteMeta(adHostIs)+`[\s\S]*?action="/admin/users/(\d+)"`, "the directory's Host among the users")[1]
+	p = admin.post(hostUser, url.Values{"action": {"sites"}, "site": {"ANNEX"}})
+	want(p.StatusCode == http.StatusOK, "giving the Host a site answers %d: %s", p.StatusCode, p.body)
+	host := newBrowser(kiosk, false)
+	p = host.post("/admin/login", url.Values{"name": {adHost}, "password": {"not the password"}})
+	want(p.StatusCode == http.StatusUnauthorized, "a wrong directory password answers %d", p.StatusCode)
+	p = host.post("/admin/login", url.Values{"name": {"nora"}, "password": {state("directory-password")}})
+	want(p.StatusCode == http.StatusUnauthorized, "someone in neither group signs in: %d", p.StatusCode)
+	p = host.post("/admin/login", url.Values{"name": {adHost}, "password": {state("directory-password")}})
+	want(p.StatusCode == http.StatusSeeOther, "the directory Host's sign-in answers %d: %s", p.StatusCode, p.body)
+	p = host.get("/admin/visits?q=Lovelace")
+	want(p.StatusCode == http.StatusOK && !strings.Contains(p.body, guest), "a Host of another site finds the visit: %d", p.StatusCode)
+	p = host.get("/admin/visits/" + id)
+	want(p.StatusCode == http.StatusNotFound, "a Host of another site opens the visit's record: %d", p.StatusCode)
+	p = host.get("/admin/export.csv?site=LAB")
+	want(p.StatusCode == http.StatusBadRequest && !strings.Contains(p.body, guest), "a Host of another site exports this one: %d", p.StatusCode)
+	for _, path := range []string{"/admin/nda", "/admin/kiosks", "/admin/verify", "/admin/backup", "/admin/users", "/admin/sources"} {
+		p = host.get(path)
+		want(p.StatusCode == http.StatusForbidden, "a Host gets %d from %s", p.StatusCode, path)
+	}
+	p = admin.post(hostUser, url.Values{"action": {"sites"}, "site": {"LAB", "ANNEX"}})
+	want(p.StatusCode == http.StatusOK, "giving the Host this site answers %d", p.StatusCode)
+	p = host.get("/admin/visits?q=Lovelace")
+	want(strings.Contains(p.body, guest), "a Host of this site does not find the visit:\n%s", p.body)
+	p = host.get("/admin/export.csv?q=Lovelace")
+	want(strings.Contains(p.body, guest), "a Host of this site cannot export the visit")
+
+	// The Host expects a guest today. The guest finds their name on the
+	// tablet, the form comes filled in, and the check-in uses the entry up.
+	p = host.get("/admin/expected")
+	day := find(p.body, `name="day" required min="(\d{4}-\d{2}-\d{2})"`, "today on the Expected page")[1]
+	p = host.post("/admin/expected", url.Values{"site": {"LAB"}, "day": {day}, "name": {expectedGuest},
+		"company": {"Apollo Software"}, "host": {adHostIs}, "purpose": {"A design review"}})
+	want(p.StatusCode == http.StatusSeeOther, "expecting a guest answers %d: %s", p.StatusCode, p.body)
+	p = tablet.get("/api/expected")
+	entry := find(p.body, `\{"id":"([A-Z2-7]{26})","first":"Margaret","initial":"H"\}`, "the expected guest on the tablet")[1]
+	want(!strings.Contains(p.body, "Hamilton") && !strings.Contains(p.body, "Apollo"), "the tablet's list of expected guests holds more than a first name and an initial: %s", p.body)
+	p = tablet.get("/api/expected/" + entry)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, `"name":"`+expectedGuest+`"`) && strings.Contains(p.body, `"host":"`+adHostIs+`"`) && strings.Contains(p.body, `"purpose":"A design review"`),
+		"the expected guest's form answers %d: %s", p.StatusCode, p.body)
+	second := visitID()
+	p = tablet.json(http.MethodPut, "/api/visits/"+second, map[string]any{
+		"nda": h.NDA, "name": expectedGuest, "company": "Apollo Software", "email": "",
+		"host": adHostIs, "purpose": "A design review", "us_person": true, "expected": entry,
+	})
+	want(p.StatusCode == http.StatusCreated, "the expected guest's check-in answers %d: %s", p.StatusCode, p.body)
+	p = tablet.get("/api/expected")
+	want(!strings.Contains(p.body, entry), "the guest who checked in is still expected: %s", p.body)
+	p = host.get("/admin/expected")
+	want(p.StatusCode == http.StatusOK && !strings.Contains(p.body, expectedGuest), "the Host's list still expects the guest who checked in")
+
+	// The guest leaves without the tablet, and the Host closes the visit.
+	p = host.post("/admin/visits/"+second+"/checkout", url.Values{})
+	want(p.StatusCode == http.StatusSeeOther, "the Host's check-out answers %d: %s", p.StatusCode, p.body)
+	p = host.get("/admin/visits/" + second)
+	want(strings.Contains(p.body, "Closed by staff"), "the record does not say that staff closed the visit")
+	p = tablet.get("/api/visits/open")
+	want(!strings.Contains(p.body, second), "the visit staff closed is still on the tablet's list: %s", p.body)
+
+	// The tablet suggests the people of its site's group, the group inside
+	// it included, and the site's Host, and nobody else of the directory.
+	p = tablet.get("/")
+	for _, name := range []string{"Alan Turing", "Katherine Johnson", adHostIs} {
+		want(strings.Contains(p.body, `<option value="`+name+`">`), "the tablet does not suggest %s", name)
+	}
+	want(strings.Contains(p.body, `list="hosts"`) && !strings.Contains(p.body, "Ann Admin") && !strings.Contains(p.body, adGuestOf) && !strings.Contains(p.body, "Nora"),
+		"the tablet suggests someone who is neither of its site's group nor its Host")
+
+	// The head of the chain, after everything this scene wrote.
+	p = admin.post("/admin/verify", url.Values{})
+	want(strings.Contains(p.body, "The record is whole"), "the record is not whole:\n%s", p.body)
+	seq, hash := head(p.body)
+	keep("head", fmt.Sprintf("%d %s", seq, hash))
+
+	// SSH is chosen with the schedule off: the service makes its key pair,
+	// and the page shows the half to install on the target.
+	form := backupForm("off", "01:00", "ssh")
+	form.Set("ssh_host", target)
+	form.Set("ssh_user", "backup")
+	form.Set("ssh_folder", "backups")
+	p = admin.post("/admin/backup", form)
+	keep("backup.pub", find(p.body, `<code>(ssh-ed25519 [^<]+)</code>`, "the public key")[1]+"\n")
+
+	// Caddy replaces whatever X-Forwarded-For a client sends, so naming
+	// another address each time does not get around the enrollment limit of
+	// five tries in ten minutes. This comes last: it uses the limit up.
+	stranger := newBrowser(kiosk, false)
+	for try := 1; try <= 6; try++ {
+		p = stranger.post("/enroll", url.Values{"code": {"WRONGCODE"}}, "X-Forwarded-For", fmt.Sprintf("203.0.113.%d", try))
+		where := p.Header.Get("Location")
+		switch {
+		case try == 1:
+			want(where == "/?enroll=failed", "a wrong code answers %q", where)
+		case try == 6:
+			want(where == "/?enroll=wait", "the sixth try from one address under six names answers %q", where)
+		}
+	}
+	say("a guest checked in and out, an expected guest checked in and was checked out by a Host, the tablet suggests its site's people, the record is whole at event %d, and the transport is as designed", seq)
+}
+
+// sources turns on both sign-in sources through their page, as an
+// Administrator would, and signs in through each.
+func sources(admin *browser, kiosk string) {
+	admin.signIn()
+	p := newBrowser(kiosk, false).get("/admin/login")
+	want(p.StatusCode == http.StatusOK && !strings.Contains(p.body, "Microsoft"), "a new installation offers a sign-in through Microsoft")
+	form := url.Values{
+		"oidc_on": {"on"}, "oidc_issuer": {"https://" + net.JoinHostPort(idpHost, idpPort)}, "oidc_client": {"lab-client"},
+		"oidc_secret": {state("client-secret")}, "oidc_admin": {entraAdmins}, "oidc_host": {entraHosts},
+		"ldap_on": {"on"}, "ldap_host": {adServer}, "ldap_security": {"ldaps"}, "ldap_ca": {readFile(filepath.Join(lab, "pki", "ca.pem"))},
+		"ldap_bind": {adReader}, "ldap_password": {state("reader-password")}, "ldap_base": {adBase},
+		"ldap_admins": {adAdmins}, "ldap_hosts": {adHosts}, "ldap_suggest_LAB": {adSite},
+	}
+
+	// A directory that does not answer is saved, said, and locks nobody out.
+	wrong := url.Values{}
+	for name, values := range form {
+		wrong[name] = values
+	}
+	wrong.Set("ldap_password", "not the reader's password")
+	p = admin.post("/admin/sources", wrong)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Active Directory did not answer as it is set up here"),
+		"a wrong reading password answers %d: %s", p.StatusCode, p.body)
+	admin.until(time.Minute, "with the directory's alert", func(h health) bool { return slices.Contains(h.Alerts, "directory_failed") })
+	newBrowser(kiosk, true).signInAnew()
+
+	p = admin.post("/admin/sources", form)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Entra ID answered.") && strings.Contains(p.body, "Active Directory answered: the Hosts&#39; group has 2 people.") &&
+		strings.Contains(p.body, "The tablet at LAB suggests the 2 people of its group"),
+		"saving the sources answers %d: %s", p.StatusCode, p.body)
+	want(!strings.Contains(p.body, state("client-secret")) && !strings.Contains(p.body, state("reader-password")), "the page shows a secret")
+	admin.until(time.Minute, "without the directory's alert", func(h health) bool { return !slices.Contains(h.Alerts, "directory_failed") })
+
+	// An Administrator of the directory, through a group inside the group.
+	directoryAdmin := newBrowser(kiosk, true)
+	p = directoryAdmin.post("/admin/login", url.Values{"name": {adAdmin}, "password": {state("directory-password")}})
+	want(p.StatusCode == http.StatusOK && p.Request.URL.Path == "/admin/" && strings.Contains(p.body, `href="/admin/users"`),
+		"the directory Administrator's sign-in ended at %s with %d: %s", p.Request.URL, p.StatusCode, p.body)
+	say("Entra ID and the directory are on, and an Administrator signed in through the directory over LDAPS")
+}
+
+// restore puts the snapshot that reached the backup target into a kiosk
+// that was just built, and finds the first kiosk's record in it.
+func restore(admin *browser, kiosk, file string) {
+	h := admin.until(time.Minute, "healthy", func(h health) bool { return h.Status != "" })
+	want(h.NDA == 0, "the new kiosk already has an agreement: %+v", h)
+	admin.signIn()
+
+	upload := func(confirm string) page {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		must(form.WriteField("confirm", confirm))
+		part, err := form.CreateFormFile("file", "visitor.db")
+		must(err)
+		_, err = part.Write([]byte(readFile(file)))
+		must(err)
+		must(form.Close())
+		return admin.do(http.MethodPost, "/admin/backup/restore", form.FormDataContentType(), &body)
+	}
+	p := upload("not-the-name")
+	want(p.StatusCode != http.StatusAccepted, "a restore with the wrong name typed was accepted")
+	p = upload(kioskHost)
+	want(p.StatusCode == http.StatusAccepted, "the restore answers %d: %s", p.StatusCode, p.body)
+
+	// The service ends itself, the supervisor starts it, and that start
+	// puts the uploaded database in place.
+	admin.until(time.Minute, "with the restored agreement", func(h health) bool { return h.NDA != 0 })
+	p = admin.stay().get("/admin/visits")
+	want(p.StatusCode == http.StatusSeeOther, "the session of before the restore still opens the admin pages: %d", p.StatusCode)
+	admin = newBrowser(kiosk, true)
+	admin.signIn()
+
+	var seq int64
+	var hash string
+	_, err := fmt.Sscanf(state("head"), "%d %s", &seq, &hash)
+	must(err)
+	p = admin.post("/admin/verify", url.Values{"seq": {strconv.FormatInt(seq, 10)}, "hash": {hash}})
+	want(strings.Contains(p.body, "The record is whole") && strings.Contains(p.body, "It still contains the recorded head."),
+		"the restored record does not verify against the head recorded on the first kiosk:\n%s", p.body)
+	now, _ := head(p.body)
+	want(now == seq+1, "the restored chain ends at event %d, not at the restore event %d", now, seq+1)
+	p = admin.get("/admin/visits/" + state("visit"))
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, guest), "the restored record does not hold the visit")
+
+	// The tablet of the first kiosk is enrolled here too: its enrollment is
+	// in the record, and nothing of it lives on the tablet but the cookie.
+	tablet := newBrowser(kiosk, false)
+	name, value, _ := strings.Cut(state("tablet"), "=")
+	tablet.client.Jar.SetCookies(&url.URL{Scheme: "https", Host: kioskHost, Path: "/"},
+		[]*http.Cookie{{Name: name, Value: value, Path: "/", Secure: true}})
+	p = tablet.get("/api/visits/open")
+	want(p.StatusCode == http.StatusOK, "the first kiosk's tablet is not enrolled at the rebuilt one: %d", p.StatusCode)
+	say("the rebuilt kiosk serves the first one's record, whole, with the restore as event %d", now)
+}
+
+// handshake connects to the kiosk under a name, as a client that speaks no
+// TLS newer than max (zero: the newest), and returns what was agreed.
+func handshake(kiosk, name string, max uint16) (tls.ConnectionState, error) {
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", net.JoinHostPort(kiosk, "443"),
+		&tls.Config{RootCAs: trust(), ServerName: name, MaxVersion: max})
+	if err != nil {
+		return tls.ConnectionState{}, err
+	}
+	defer conn.Close()
+	return conn.ConnectionState(), nil
+}
+
+// answers reports whether the kiosk answers a request for the given name or
+// address. The certificate is not looked at: the question is the name.
+func answers(kiosk, host string) bool {
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: host},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(kiosk, "443"))
+		},
+	}}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("https://" + host + "/healthz")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// applied waits until root's run on the kiosk has answered the change a page
+// just asked for, and for that answer to be that it is in place. The web
+// server starts again on the way, so a request that finds nobody is asked
+// again.
+func (b *browser) applied(path string) {
+	deadline := time.Now().Add(150 * time.Second)
+	for {
+		time.Sleep(3 * time.Second)
+		req, err := http.NewRequest(http.MethodGet, "https://"+kioskHost+path, nil)
+		must(err)
+		resp, err := b.client.Do(req)
+		if err == nil {
+			text, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			body := string(text)
+			if resp.StatusCode == http.StatusOK && !strings.Contains(body, "A change is waiting") && !strings.Contains(body, "has not answered yet") {
+				want(!strings.Contains(body, `class="problem"`), "root's run did not take the change of %s:\n%s", path, body)
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			fail("root's run on the kiosk did not answer the change of %s", path)
+		}
+	}
+}
+
+// webServer is an Administrator at the Web server and Certificate pages, and
+// a client that looks at what the web server then does.
+func webServer(admin *browser, kiosk string) {
+	admin.signIn()
+
+	// As provisioned: TLS 1.3 alone, the post-quantum hybrid, every name.
+	_, err := handshake(kiosk, kioskHost, tls.VersionTLS12)
+	want(err != nil, "a new installation takes TLS 1.2")
+	agreed, err := handshake(kiosk, kioskHost, 0)
+	must(err)
+	want(agreed.Version == tls.VersionTLS13 && agreed.CurveID == tls.X25519MLKEM768,
+		"a new installation agreed TLS %x with the group %v, not TLS 1.3 with X25519MLKEM768", agreed.Version, agreed.CurveID)
+	want(answers(kiosk, kiosk), "a new installation does not answer under its address")
+	p := admin.get("/admin/web")
+	want(strings.Contains(p.body, `name="tls" value="1.3" checked`) && strings.Contains(p.body, "You are using <code>"+kioskHost+"</code>"),
+		"the Web server page does not show the defaults:\n%s", p.body)
+
+	// Nobody shuts themselves out; then TLS 1.2 on, and this name alone.
+	form := url.Values{"tls": {"1.2"}, "group": {"x25519mlkem768", "x25519", "secp256r1"}, "compress": {"zstd", "gzip"},
+		"suite": {"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"},
+		"names": {"elsewhere.lab.test"}, "restrict": {"on"}}
+	p = admin.post("/admin/web", form)
+	want(p.StatusCode == http.StatusBadRequest && strings.Contains(p.body, "You reached this page as "+kioskHost),
+		"names without this browser's own were taken: %d", p.StatusCode)
+	form.Set("names", kioskHost)
+	p = admin.post("/admin/web", form)
+	want(p.StatusCode == http.StatusOK, "saving the web server's choices answers %d: %s", p.StatusCode, p.body)
+	admin.applied("/admin/web")
+	agreed, err = handshake(kiosk, kioskHost, tls.VersionTLS12)
+	want(err == nil && agreed.Version == tls.VersionTLS12, "TLS 1.2 was turned on and is not taken: %v", err)
+	want(answers(kiosk, kioskHost), "the kiosk does not answer under its name any more")
+	want(!answers(kiosk, kiosk), "the kiosk still answers under its address, with the names restricted")
+	say("the web server took TLS 1.2 and one name from the page, and drops a request for any other")
+
+	// A certificate as a PFX with a password, as OpenSSL writes it.
+	upload := func(file, password string) page {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		part, err := form.CreateFormFile("file", filepath.Base(file))
+		must(err)
+		_, err = part.Write([]byte(readFile(file)))
+		must(err)
+		must(form.WriteField("password", password))
+		must(form.Close())
+		return admin.do(http.MethodPost, "/admin/certificate", form.FormDataContentType(), &body)
+	}
+	served := func() *x509.Certificate {
+		agreed, err := handshake(kiosk, kioskHost, 0)
+		must(err)
+		return agreed.PeerCertificates[0]
+	}
+	long := served()
+	p = upload(filepath.Join(lab, "state", "short.pfx"), "")
+	want(p.StatusCode == http.StatusUnprocessableEntity && strings.Contains(p.body, "protected by a password"), "a PFX without its password answers %d", p.StatusCode)
+	p = upload(filepath.Join(lab, "state", "short.pfx"), state("pfx-password"))
+	want(p.StatusCode == http.StatusOK && !strings.Contains(p.body, "PRIVATE KEY"), "the PFX answers %d: %s", p.StatusCode, p.body)
+	admin.applied("/admin/certificate")
+	short := served()
+	want(!short.Equal(long) && time.Until(short.NotAfter) < 11*24*time.Hour, "the web server does not serve the uploaded certificate: it ends %s", short.NotAfter)
+	p = admin.get("/admin/certificate")
+	want(strings.Contains(p.body, "<code>"+kioskHost+"</code>") && strings.Contains(p.body, "visitor-kiosk lab authority"), "the Certificate page does not show what is served:\n%s", p.body)
+
+	// And one as PEM with the bag attributes OpenSSL writes around each part.
+	p = upload(filepath.Join(lab, "state", "long.pem"), "")
+	want(p.StatusCode == http.StatusOK, "the PEM file answers %d: %s", p.StatusCode, p.body)
+	admin.applied("/admin/certificate")
+	want(served().Equal(long), "the web server does not serve the certificate of the PEM file")
+	say("the web server took a certificate as a PFX with a password, and one as PEM with bag attributes")
+}
+
+// updates is an Administrator at the Updates page: the schedule off, and a
+// run asked for by hand, which brings the release named.
+func updates(admin *browser, version string) {
+	admin.signIn()
+	p := admin.get("/admin/updates")
+	want(strings.Contains(p.body, `name="automatic" checked`), "a new installation does not update automatically:\n%s", p.body)
+	p = admin.post("/admin/updates", url.Values{"hour": {"2"}, "day": {"mon"}})
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Nothing is updated"), "turning the schedule off answers %d", p.StatusCode)
+	p = admin.post("/admin/updates/run", url.Values{})
+	want(p.StatusCode == http.StatusAccepted, "asking for an update answers %d: %s", p.StatusCode, p.body)
+	h := admin.until(10*time.Minute, "as "+version, func(h health) bool { return strings.HasPrefix(h.Version, version+"-") })
+	// The run writes its notes after the release answers.
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		p = admin.get("/admin/updates")
+		if strings.Contains(p.body, "<code>"+h.Version+"</code>") && strings.Contains(p.body, " is running</li>") {
+			break
+		}
+		want(time.Now().Before(deadline), "the Updates page does not show the run's outcome:\n%s", p.body)
+		time.Sleep(3 * time.Second)
+	}
+	say("the Updates page started a run that brought %s", h.Version)
+}

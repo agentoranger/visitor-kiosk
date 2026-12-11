@@ -1,0 +1,199 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+)
+
+// day is a day on the calendar of NYC, counted from the test's own.
+func (f *fixture) day(ahead int) string {
+	f.t.Helper()
+	eastern, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return f.now.In(eastern).AddDate(0, 0, ahead).Format(dateLayout)
+}
+
+func guest(site, day, name string) url.Values {
+	return url.Values{"site": {site}, "day": {day}, "name": {name}, "company": {"Analytical Engines"},
+		"host": {"Sam Host"}, "purpose": {"A demonstration"}}
+}
+
+func TestAHostExpectsAGuestAtItsOwnSite(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.local("boss", store.RoleAdministrator)
+	f.local("here", store.RoleHost, "NYC")
+	f.local("there", store.RoleHost, "STL")
+	f.local("nowhere", store.RoleHost)
+	here, there, boss := f.as("here"), f.as("there"), f.as("boss")
+	expected := func() []store.Expected {
+		t.Helper()
+		list, err := f.store.ExpectedGuests(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+
+	// The form offers the Host's sites, names the Host as the host, and
+	// takes the days from today to 90 days ahead.
+	page := f.request("GET", "/admin/expected", here, nil)
+	body := page.Body.String()
+	if page.Code != http.StatusOK || !strings.Contains(body, `<option value="NYC"`) || strings.Contains(body, `<option value="STL"`) ||
+		!strings.Contains(body, `name="host" required maxlength="100" value="The here"`) ||
+		!strings.Contains(body, `min="`+f.day(0)+`" max="`+f.day(90)+`" value="`+f.day(0)+`"`) || !strings.Contains(body, "Nobody is expected.") {
+		t.Fatalf("the page: %d %s", page.Code, body)
+	}
+	if page := f.request("GET", "/admin/expected", f.as("nowhere"), nil); page.Code != http.StatusOK || strings.Contains(page.Body.String(), "<form method=\"post\" action=\"/admin/expected\"") {
+		t.Errorf("a Host without a site gets the form: %d", page.Code)
+	}
+
+	w := f.request("POST", "/admin/expected", here, guest("NYC", f.day(0), "  Ada   Lovelace "))
+	list := expected()
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/expected" || len(list) != 1 {
+		t.Fatalf("a guest entered: %d %s, %+v", w.Code, w.Body, list)
+	}
+	ada := list[0]
+	if ada.Name != "Ada Lovelace" || ada.Site != "NYC" || ada.Day != f.day(0) || ada.Company != "Analytical Engines" ||
+		ada.Host != "Sam Host" || ada.Purpose != "A demonstration" || ada.EnteredBy != "The here" {
+		t.Errorf("stored: %+v", ada)
+	}
+	if !strings.Contains(f.logs.String(), `"admin":"The here"`) || !strings.Contains(f.logs.String(), `"expected":"`+ada.ID+`"`) {
+		t.Errorf("the log does not say who expects whom: %s", f.logs)
+	}
+
+	refused := []struct {
+		why  string
+		form url.Values
+		says string
+	}{
+		{"another Host's site", guest("STL", f.day(0), "Mallory"), "Choose one of your sites."},
+		{"a site that is none", guest("XXX", f.day(0), "Mallory"), "Choose one of your sites."},
+		{"yesterday", guest("NYC", f.day(-1), "Mallory"), "The day has to be from today to 90 days ahead."},
+		{"91 days ahead", guest("NYC", f.day(91), "Mallory"), "The day has to be from today to 90 days ahead."},
+		{"no day", guest("NYC", "", "Mallory"), "The day has to be from today to 90 days ahead."},
+		{"no name", guest("NYC", f.day(0), " "), "The guest&#39;s name is needed."},
+		{"a name too long", guest("NYC", f.day(0), strings.Repeat("M", 101)), "The guest&#39;s name is longer than 100 characters."},
+	}
+	for _, tt := range refused {
+		w := f.request("POST", "/admin/expected", here, tt.form)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), tt.says) {
+			t.Errorf("%s: %d, without %q", tt.why, w.Code, tt.says)
+		}
+		// What was typed is still in the form.
+		if name := strings.TrimSpace(tt.form.Get("name")); name != "" && !strings.Contains(w.Body.String(), `value="`+name+`"`) {
+			t.Errorf("%s: the form lost the name", tt.why)
+		}
+	}
+	if w := f.request("POST", "/admin/expected", here, guest("NYC", f.day(90), "Far Ahead")); w.Code != http.StatusSeeOther {
+		t.Errorf("90 days ahead: %d %s", w.Code, w.Body)
+	}
+	if list = expected(); len(list) != 2 {
+		t.Fatalf("after the refusals: %+v", list)
+	}
+
+	// A Host sees and removes the guests of its sites, and no other's.
+	if page := f.request("GET", "/admin/expected", here, nil); !strings.Contains(page.Body.String(), "Ada Lovelace") || !strings.Contains(page.Body.String(), `action="/admin/expected/`+ada.ID+`/remove"`) {
+		t.Errorf("the Host's own list: %s", page.Body)
+	}
+	if page := f.request("GET", "/admin/expected", there, nil); page.Code != http.StatusOK || strings.Contains(page.Body.String(), "Ada Lovelace") {
+		t.Errorf("another site's Host sees the guest: %d", page.Code)
+	}
+	for who, path := range map[string]string{
+		"another site's Host": "/admin/expected/" + ada.ID + "/remove",
+		"an id that is none":  "/admin/expected/" + strings.Repeat("A", 26) + "/remove",
+		"an id of no form":    "/admin/expected/1/remove",
+	} {
+		if w := f.request("POST", path, there, url.Values{}); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", who, w.Code)
+		}
+	}
+	if list = expected(); len(list) != 2 {
+		t.Fatalf("after the refused removals: %+v", list)
+	}
+	if page := f.request("GET", "/admin/expected", boss, nil); !strings.Contains(page.Body.String(), "Ada Lovelace") || !strings.Contains(page.Body.String(), `<option value="STL"`) {
+		t.Errorf("an Administrator's list: %s", page.Body)
+	}
+	if w := f.request("POST", "/admin/expected/"+ada.ID+"/remove", boss, url.Values{}); w.Code != http.StatusSeeOther {
+		t.Errorf("removed: %d %s", w.Code, w.Body)
+	}
+	if w := f.request("POST", "/admin/expected/"+ada.ID+"/remove", here, url.Values{}); w.Code != http.StatusNotFound {
+		t.Errorf("removed twice: %d", w.Code)
+	}
+	if list = expected(); len(list) != 1 || list[0].Name != "Far Ahead" {
+		t.Errorf("left: %+v", list)
+	}
+}
+
+func TestStaffCheckAGuestOut(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+	f.local("here", store.RoleHost, "NYC")
+	f.local("there", store.RoleHost, "STL")
+	here, there := f.as("here"), f.as("there")
+	record, close := "/admin/visits/"+id(1), "/admin/visits/"+id(1)+"/checkout"
+
+	// The record of an open visit offers the check-out.
+	if page := f.request("GET", record, here, nil); !strings.Contains(page.Body.String(), `action="`+close+`"`) {
+		t.Fatalf("the record offers no check-out: %s", page.Body)
+	}
+	// A Host of another site finds no such visit, and no visit has a made-up id.
+	for who, path := range map[string]string{
+		"another site's Host": close,
+		"a visit that is not": "/admin/visits/" + id(2) + "/checkout",
+		"an id of no form":    "/admin/visits/1/checkout",
+	} {
+		if w := f.request("POST", path, there, url.Values{}); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", who, w.Code)
+		}
+	}
+	if rec, err := f.store.Record(ctx, id(1)); err != nil || rec.Visit.State != store.StateOpen {
+		t.Fatalf("after the refusals: %+v, %v", rec.Visit, err)
+	}
+
+	f.now = f.now.Add(10 * time.Minute)
+	w := f.request("POST", close, here, url.Values{})
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != record {
+		t.Fatalf("the check-out: %d %s", w.Code, w.Body)
+	}
+	rec, err := f.store.Record(ctx, id(1))
+	if err != nil || rec.Visit.State != store.StateClosedByStaff || !rec.Visit.Ended.Equal(f.now) ||
+		rec.Events[len(rec.Events)-1].Type != visit.StaffCheckOut {
+		t.Fatalf("the visit: %+v, %v", rec, err)
+	}
+	// The log names who did it, and for which visit.
+	if !strings.Contains(f.logs.String(), `"route":"POST /admin/visits/{id}/checkout"`) || !strings.Contains(f.logs.String(), `"admin":"The here"`) || !strings.Contains(f.logs.String(), `"visit":"`+id(1)+`"`) {
+		t.Errorf("the log does not name who closed the visit: %s", f.logs)
+	}
+
+	// The pages and the export say that staff closed it, never that the
+	// guest checked out, and the record offers no second check-out.
+	page := f.request("GET", record, here, nil).Body.String()
+	if !strings.Contains(page, "Closed by staff") || strings.Contains(page, `action="`+close+`"`) || strings.Contains(page, "Checked out") {
+		t.Errorf("the record after the check-out: %s", page)
+	}
+	for _, path := range []string{"/admin/visits", "/admin/export.csv"} {
+		if body := f.request("GET", path, here, nil).Body.String(); !strings.Contains(body, "Closed by staff") || strings.Contains(body, "Checked out") {
+			t.Errorf("%s: %s", path, body)
+		}
+	}
+	if w := f.request("POST", close, here, url.Values{}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "is not open") {
+		t.Errorf("a second check-out: %d %s", w.Code, w.Body)
+	}
+	if err := f.store.UndoCheckOut(ctx, f.kiosk, id(1), f.now); !errors.Is(err, store.ErrUndo) {
+		t.Errorf("the tablet undid it: %v", err)
+	}
+	if report, err := f.store.Verify(ctx, nil); err != nil || !report.OK() || report.Events != 2 {
+		t.Errorf("the record: %+v, %v", report, err)
+	}
+}

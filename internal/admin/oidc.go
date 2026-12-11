@@ -1,0 +1,139 @@
+package admin
+
+import (
+	"crypto/subtle"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/auth"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+// The two cookies of the staff pages. Both are SameSite=Lax and not Strict, because the
+// sign-in returns from the provider's site and a Strict cookie would not
+// come back with that redirect.
+const (
+	sessionCookie = "admin"
+	loginCookie   = "login"
+	loginLife     = 10 * time.Minute
+)
+
+func (h *Handler) providerDown(w http.ResponseWriter, r *http.Request, err error) {
+	web.Note(r.Context(), slog.String("error", err.Error()))
+	h.say(w, r, http.StatusServiceUnavailable, store.User{}, "Sign-in is not available",
+		message{Text: "The sign-in service could not be reached. Try again in a minute, or sign in with a local account.", Link: "/admin/login", LinkText: "Back to the sign-in"})
+}
+
+// sourceOff answers a sign-in through Entra ID while that source is off.
+func (h *Handler) sourceOff(w http.ResponseWriter, r *http.Request) {
+	web.Note(r.Context(), slog.String("refused", "sign-in through Entra ID is off"))
+	h.say(w, r, http.StatusNotFound, store.User{}, "Sign-in is not available",
+		message{Text: "Sign-in through Microsoft is turned off.", Link: "/admin/login", LinkText: "Back to the sign-in"})
+}
+
+// login starts the sign-in through Entra ID. The state, the nonce and the
+// PKCE verifier of this one sign-in ride in a short-lived cookie that only
+// this browser holds.
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	l := auth.NewLogin()
+	target, err := h.sources.AuthCodeURL(r.Context(), l)
+	switch {
+	case errors.Is(err, auth.ErrOff):
+		h.sourceOff(w, r)
+		return
+	case err != nil:
+		h.providerDown(w, r, err)
+		return
+	}
+	web.SetCookie(w, loginCookie, l.State+"."+l.Nonce+"."+l.Verifier, loginLife, http.SameSiteLaxMode)
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// refuse ends a sign-in that did not check out. The page says little; the
+// log line says which check failed.
+func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, why string) {
+	web.Note(r.Context(), slog.String("refused", why))
+	h.say(w, r, http.StatusBadRequest, store.User{}, "The sign-in did not complete",
+		message{Text: "The sign-in was interrupted or took too long.", Link: "/admin/login", LinkText: "Sign in again"})
+}
+
+// callback finishes the sign-in through Entra ID: it validates the state,
+// has the code redeemed for an identity with a role, and only then makes a
+// session.
+func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	parts := strings.Split(web.Cookie(r, loginCookie), ".")
+	web.ClearCookie(w, loginCookie, http.SameSiteLaxMode)
+	query := r.URL.Query()
+	if len(parts) != 3 {
+		h.refuse(w, r, "no sign-in was started in this browser")
+		return
+	}
+	l := auth.Login{State: parts[0], Nonce: parts[1], Verifier: parts[2]}
+	if subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(l.State)) != 1 {
+		h.refuse(w, r, "the state is not this sign-in's")
+		return
+	}
+	if code := query.Get("error"); code != "" {
+		h.refuse(w, r, "the provider answered "+code)
+		return
+	}
+
+	id, err := h.sources.Redeem(ctx, l, query.Get("code"))
+	var refusal auth.Refusal
+	switch {
+	case errors.As(err, &refusal):
+		h.refuse(w, r, string(refusal))
+		return
+	case errors.Is(err, auth.ErrOff):
+		h.sourceOff(w, r)
+		return
+	case errors.Is(err, auth.ErrNoRole):
+		web.Note(ctx, slog.String("admin", id.Name), slog.String("refused", "neither app role"))
+		h.say(w, r, http.StatusForbidden, store.User{}, "Not allowed",
+			message{Text: "Your account holds neither role of the visitor kiosk."})
+		return
+	case err != nil:
+		h.providerDown(w, r, err)
+		return
+	}
+	user, err := h.store.SeeSourceUser(ctx, store.SourceOIDC, id.Subject, id.Name, roleOf(id), h.now())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	web.Note(ctx, slog.String("admin", user.Name), slog.Int64("user", user.ID))
+	if user.Disabled {
+		web.Note(ctx, slog.String("refused", "the account is disabled"))
+		h.say(w, r, http.StatusForbidden, store.User{}, "Not allowed",
+			message{Text: "Your account is disabled in the visitor kiosk."})
+		return
+	}
+	h.begin(w, r, user)
+}
+
+// roleOf is the role a source gave.
+func roleOf(id auth.Identity) string {
+	if id.Administrator {
+		return store.RoleAdministrator
+	}
+	return store.RoleHost
+}
+
+// logout ends the session here. It does not sign the admin out of the
+// provider, which other applications share.
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if id := web.Cookie(r, sessionCookie); id != "" {
+		if err := h.store.DeleteSession(r.Context(), id); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
+	web.ClearCookie(w, sessionCookie, http.SameSiteLaxMode)
+	h.say(w, r, http.StatusOK, store.User{}, "Signed out",
+		message{Text: "You are signed out of the visitor kiosk.", Link: "/admin/login", LinkText: "Sign in"})
+}

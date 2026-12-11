@@ -1,0 +1,316 @@
+package web
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"net/http"
+	"strings"
+)
+
+// Palette is the three colours a look is made of, each as #RRGGBB: the ink
+// that text and outlines are drawn in, the accent of everything that can be
+// pressed, and the surface both sit on. Every other colour of a page is
+// mixed from these three.
+type Palette struct {
+	Ink     string `json:"ink"`
+	Accent  string `json:"accent"`
+	Surface string `json:"surface"`
+}
+
+// Theme is the look of every page, the staff's and the tablet's: one
+// palette for light and one for dark, and the few choices of style.
+type Theme struct {
+	// Mode is which palette a page uses: "auto" follows the device, and
+	// "light" and "dark" hold every device to one.
+	Mode  string  `json:"mode"`
+	Light Palette `json:"light"`
+	Dark  Palette `json:"dark"`
+	// Tint is how strong the accent's fill inside an icon is, in percent.
+	Tint int `json:"tint"`
+	// Corners is how round boxes and buttons are: "square", "soft" or "round".
+	Corners string `json:"corners"`
+	// Icons is "duotone", ink with the accent, or "mono", ink alone.
+	Icons string `json:"icons"`
+}
+
+// Preset is a theme with a name, for the Appearance page to offer.
+type Preset struct {
+	Name  string
+	Theme Theme
+}
+
+// Presets are the looks the icon library was drawn with, each given the
+// palette for the other mode that it lacked.
+var Presets = []Preset{
+	{"Original", Theme{"auto", Palette{"#122B49", "#265DFA", "#FFFFFF"}, Palette{"#F4F7FB", "#7EA2FF", "#0F1B2D"}, 15, "soft", "duotone"}},
+	{"Teal", Theme{"auto", Palette{"#142D35", "#008477", "#F8FFFC"}, Palette{"#EFFBF8", "#69E5D0", "#0F2328"}, 15, "soft", "duotone"}},
+	{"Ember", Theme{"auto", Palette{"#272936", "#CC480F", "#FFFAF3"}, Palette{"#FFF6EC", "#FF9A62", "#1E1F29"}, 15, "soft", "duotone"}},
+	{"Violet", Theme{"auto", Palette{"#281E46", "#7441D5", "#FAF8FF"}, Palette{"#F6F2FF", "#B79BFF", "#1B1530"}, 15, "round", "duotone"}},
+	{"Midnight", Theme{"dark", Palette{"#122B49", "#008477", "#FFFFFF"}, Palette{"#FFFFFF", "#69E5D0", "#122B49"}, 15, "soft", "duotone"}},
+	{"Mono", Theme{"auto", Palette{"#202D3A", "#202D3A", "#FFFFFF"}, Palette{"#F2F4F7", "#F2F4F7", "#16191D"}, 0, "square", "mono"}},
+	{"Forest", Theme{"auto", Palette{"#1B2E22", "#2E7D32", "#FBFDF9"}, Palette{"#EEF7EE", "#81C784", "#132019"}, 15, "soft", "duotone"}},
+	{"Ocean", Theme{"auto", Palette{"#0F2A3D", "#0277BD", "#F7FBFF"}, Palette{"#EAF5FC", "#4FC3F7", "#0B1E2B"}, 15, "soft", "duotone"}},
+	{"Crimson", Theme{"auto", Palette{"#2B1A1D", "#C62828", "#FFFAFA"}, Palette{"#FCEFEF", "#FF8A80", "#241416"}, 15, "soft", "duotone"}},
+	{"Amber", Theme{"auto", Palette{"#2E2413", "#8F5400", "#FFFCF5"}, Palette{"#FFF7E6", "#FFC14D", "#231C10"}, 15, "round", "duotone"}},
+	{"Rose", Theme{"auto", Palette{"#33202B", "#C2185B", "#FFF8FB"}, Palette{"#FFEFF5", "#F48FB1", "#26161E"}, 15, "round", "duotone"}},
+	{"Slate", Theme{"auto", Palette{"#1F2933", "#475569", "#FAFBFC"}, Palette{"#EEF1F4", "#A8B4C4", "#161B22"}, 10, "square", "duotone"}},
+}
+
+// DefaultTheme is the look of an installation whose Administrator chose none.
+func DefaultTheme() Theme {
+	return Presets[0].Theme
+}
+
+// ParseTheme reads a stored theme. Text that is not a whole, valid theme is
+// an error, and the caller goes on with the default.
+func ParseTheme(text string) (Theme, error) {
+	var t Theme
+	if err := json.Unmarshal([]byte(text), &t); err != nil {
+		return Theme{}, err
+	}
+	return t, t.Valid()
+}
+
+// String is the theme as it is stored.
+func (t Theme) String() string {
+	text, _ := json.Marshal(t)
+	return string(text)
+}
+
+// The least contrast a palette may have: body text against its surface, as
+// WCAG asks of it, and the accent, which is drawn as links, outlines and
+// large shapes, against the same surface.
+const (
+	inkContrast    = 4.5
+	accentContrast = 3
+)
+
+// Valid reports what keeps a theme from being used, in words for the
+// Appearance page: a value that is no choice, a colour that is not one, or
+// a palette nobody could read.
+func (t Theme) Valid() error {
+	var errs []error
+	if t.Mode != "auto" && t.Mode != "light" && t.Mode != "dark" {
+		errs = append(errs, errors.New("the mode is auto, light or dark"))
+	}
+	if t.Corners != "square" && t.Corners != "soft" && t.Corners != "round" {
+		errs = append(errs, errors.New("the corners are square, soft or round"))
+	}
+	if t.Icons != "duotone" && t.Icons != "mono" {
+		errs = append(errs, errors.New("the icons are duotone or mono"))
+	}
+	if t.Tint < 0 || t.Tint > 40 {
+		errs = append(errs, errors.New("the tint is 0 to 40 percent"))
+	}
+	for _, p := range []struct {
+		name string
+		Palette
+	}{{"light", t.Light}, {"dark", t.Dark}} {
+		ink, ok1 := parseColor(p.Ink)
+		accent, ok2 := parseColor(p.Accent)
+		surface, ok3 := parseColor(p.Surface)
+		if !ok1 || !ok2 || !ok3 {
+			errs = append(errs, fmt.Errorf("every colour of the %s palette is written as #RRGGBB", p.name))
+			continue
+		}
+		if c := contrast(ink, surface); c < inkContrast {
+			errs = append(errs, fmt.Errorf("in the %s palette the ink is too close to the surface to read: a contrast of %.1f, where text needs %.1f", p.name, c, inkContrast))
+		}
+		if c := contrast(accent, surface); c < accentContrast {
+			errs = append(errs, fmt.Errorf("in the %s palette the accent is too close to the surface to see: a contrast of %.1f, where it needs %.0f", p.name, c, float64(accentContrast)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// rgb is a colour in sRGB, each part 0 to 255.
+type rgb [3]float64
+
+func parseColor(text string) (rgb, bool) {
+	if len(text) != 7 || text[0] != '#' {
+		return rgb{}, false
+	}
+	raw, err := hex.DecodeString(text[1:])
+	if err != nil {
+		return rgb{}, false
+	}
+	return rgb{float64(raw[0]), float64(raw[1]), float64(raw[2])}, true
+}
+
+func (c rgb) String() string {
+	return fmt.Sprintf("#%02X%02X%02X", int(math.Round(c[0])), int(math.Round(c[1])), int(math.Round(c[2])))
+}
+
+// mix returns a with the given share of b in it.
+func mix(a, b rgb, share float64) rgb {
+	return rgb{a[0] + (b[0]-a[0])*share, a[1] + (b[1]-a[1])*share, a[2] + (b[2]-a[2])*share}
+}
+
+// luminance and contrast are WCAG 2's.
+func luminance(c rgb) float64 {
+	part := func(v float64) float64 {
+		v /= 255
+		if v <= 0.03928 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*part(c[0]) + 0.7152*part(c[1]) + 0.0722*part(c[2])
+}
+
+func contrast(a, b rgb) float64 {
+	la, lb := luminance(a), luminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+var (
+	white = rgb{255, 255, 255}
+	black = rgb{0, 0, 0}
+)
+
+// tokens writes the custom properties of one palette: the three colours and
+// everything mixed from them. The stylesheets use these names and no colour
+// of their own. A palette is dark when its surface is, whatever it is
+// called, so the mixes are right for a dark surface in the light slot too.
+func (t Theme) tokens(p Palette) string {
+	ink, _ := parseColor(p.Ink)
+	accent, _ := parseColor(p.Accent)
+	surface, _ := parseColor(p.Surface)
+	dark := luminance(surface) < 0.2
+
+	scheme, page := "light", mix(surface, ink, 0.045)
+	danger, ok, warn := rgb{180, 35, 24}, rgb{6, 118, 71}, rgb{181, 71, 8}
+	shadow := "0 1px 2px rgb(0 0 0 / .06), 0 4px 16px rgb(0 0 0 / .05)"
+	if dark {
+		// On a dark surface a card is lighter than the page it lies on.
+		scheme, page = "dark", mix(surface, black, 0.3)
+		danger, ok, warn = rgb{255, 138, 128}, rgb{108, 233, 166}, rgb{253, 176, 34}
+		shadow = "0 1px 2px rgb(0 0 0 / .4), 0 4px 16px rgb(0 0 0 / .3)"
+	}
+	onAccent := white
+	if contrast(white, accent) < contrast(rgb{16, 24, 40}, accent) {
+		onAccent = rgb{16, 24, 40}
+	}
+	tint := float64(t.Tint) / 100
+	deskAccent := "var(--accent)"
+	if t.Icons == "mono" {
+		deskAccent, tint = "currentColor", 0
+	}
+	corner, small := "10px", "7px"
+	switch t.Corners {
+	case "square":
+		corner, small = "2px", "2px"
+	case "round":
+		corner, small = "18px", "12px"
+	}
+
+	var b strings.Builder
+	set := func(name string, value any) { fmt.Fprintf(&b, "--%s:%v;", name, value) }
+	fmt.Fprintf(&b, "color-scheme:%s;", scheme)
+	set("ink", ink)
+	set("accent", accent)
+	set("surface", surface)
+	set("page", page)
+	set("field", mix(surface, ink, 0.055))
+	set("line", mix(surface, ink, 0.14))
+	set("muted", mix(ink, surface, 0.36))
+	set("on-accent", onAccent)
+	set("accent-soft", mix(surface, accent, 0.12))
+	set("accent-strong", mix(accent, ink, 0.18))
+	set("danger", danger)
+	set("danger-soft", mix(surface, danger, 0.12))
+	set("ok", ok)
+	set("ok-soft", mix(surface, ok, 0.12))
+	set("warn", warn)
+	set("warn-soft", mix(surface, warn, 0.14))
+	set("shadow", shadow)
+	set("corner", corner)
+	set("corner-small", small)
+	// What the icons are drawn with. Ink is the colour of the text they
+	// stand in, so an icon in a button or a link is that button's colour.
+	set("desk-ink", "currentColor")
+	set("desk-accent", deskAccent)
+	set("desk-tint", tint)
+	return b.String()
+}
+
+// CSS is the theme as a stylesheet's first rules. The classes look-light
+// and look-dark give any box one palette, whatever the page's own is, which
+// is how the Appearance page shows both side by side.
+func (t Theme) CSS() string {
+	light, dark := t.tokens(t.Light), t.tokens(t.Dark)
+	var b strings.Builder
+	switch t.Mode {
+	case "dark":
+		fmt.Fprintf(&b, ":root{%s}", dark)
+	case "light":
+		fmt.Fprintf(&b, ":root{%s}", light)
+	default:
+		fmt.Fprintf(&b, ":root{%s}@media (prefers-color-scheme:dark){:root{%s}}", light, dark)
+	}
+	fmt.Fprintf(&b, ".look-light{%s}.look-dark{%s}\n", light, dark)
+	return b.String()
+}
+
+// LookPattern is the pattern of the two stylesheets as the pages link them:
+// under a name made from the build and the theme, so that a browser keeps
+// one for good and asks again as soon as either changes.
+const LookPattern = "GET /look/{look}/{file}"
+
+// Look is the name the stylesheets are linked under for a build and a
+// theme, with whatever else the pages show that an Administrator can change.
+func Look(build string, shown ...string) string {
+	sum := sha256.New()
+	sum.Write([]byte(build))
+	for _, part := range shown {
+		sum.Write([]byte{0})
+		sum.Write([]byte(part))
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:16]
+}
+
+// ValidColor reports whether text is a colour as a theme writes one: #RRGGBB.
+func ValidColor(text string) bool {
+	_, ok := parseColor(text)
+	return ok
+}
+
+// Styles serves a stylesheet of the static files with rules in front of it:
+// the theme's, and whatever else of the look is set as data. One request, as
+// before there was a theme. look returns the look of this moment: its name
+// and its rules. The answer is the same under every look's name, so a page
+// that was rendered a moment before a change still gets a stylesheet.
+func Styles(files fs.FS, look func() (name, rules string)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("file")
+		if name != "admin.css" && name != "kiosk.css" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := fs.ReadFile(files, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		// Kept for good only under the name of the look it is: a page that
+		// was rendered a moment before the look changed asks under the old
+		// name, and what it gets is not that look.
+		name, rules := look()
+		if r.PathValue("look") == name {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		// The writer's own error is the client's connection, which is gone.
+		_, _ = w.Write(append([]byte(rules), body...))
+	})
+}

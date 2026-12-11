@@ -1,0 +1,510 @@
+// Package settings is what an Administrator decides on the staff pages and
+// every part of the service then reads: the sites, the organization's name,
+// the public address, the retention period, the look and the tablet's
+// welcome. They live in the database, but for the logo and the background,
+// which are files of the media library. This package checks a change before
+// it is stored, and keeps the settings of this moment in memory, so that
+// reading them costs a request nothing.
+package settings
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/media"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+// Store is the part of the database the settings are kept in.
+type Store interface {
+	Sites(ctx context.Context) ([]store.Site, error)
+	PutSite(ctx context.Context, site store.Site) error
+	RemoveSite(ctx context.Context, code string) error
+	Settings(ctx context.Context) (map[string]string, error)
+	PutSettings(ctx context.Context, settings map[string]string) error
+}
+
+// The keys of the setting table.
+const (
+	keyOrganization = "organization"
+	keyAddress      = "address"
+	keyRetention    = "retention_days"
+	keyTheme        = "theme"
+	keyWelcome      = "welcome"
+	keyBackground   = "background"
+	keyBackdrop     = "backdrop"
+)
+
+// The limits of what can be entered.
+const (
+	MaxSites        = 50
+	MaxName         = 60
+	MaxRetention    = 36500
+	MaxWelcome      = 200
+	defaultHeadline = "Visitor kiosk"
+	defaultBackdrop = "#1F2933"
+)
+
+// What lies behind the tablet's screens.
+const (
+	BackgroundNone  = "none"  // the look's own page
+	BackgroundColor = "color" // one colour, with each screen a card on it
+	BackgroundMedia = "media" // the uploaded picture or video, likewise
+)
+
+// Problem is a change that was not stored, in words for the page it was
+// entered on.
+type Problem string
+
+func (p Problem) Error() string { return string(p) }
+
+// Site is one building: its code, which the record keeps, the name people
+// know it by, and the time zone its day is counted in.
+type Site struct {
+	Code string
+	Name string
+	Zone *time.Location
+}
+
+// Label is how a site is shown where there is room for one line.
+func (s Site) Label() string {
+	if s.Name == "" || s.Name == s.Code {
+		return s.Code
+	}
+	return s.Name + " (" + s.Code + ")"
+}
+
+// Midnight returns the start of the site's day that holds the given time.
+func (s Site) Midnight(now time.Time) time.Time {
+	local := now.In(s.Zone)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, s.Zone)
+}
+
+// Current is the settings of one moment. It is never changed: a change
+// makes a new one.
+type Current struct {
+	// Sites are in the order they were added. The first one's clock is the
+	// one a backup schedule and a date without a site are read on.
+	Sites []Site
+	// Organization is the name on the tablet's welcome and on the staff
+	// pages; empty until an Administrator enters one.
+	Organization string
+	// Address is the public HTTPS origin, which Entra ID sends a sign-in
+	// back to; nil until an Administrator enters one.
+	Address *url.URL
+	// Retention is how long a visitor's details are kept; zero until an
+	// Administrator decides, and nothing is purged until then.
+	Retention time.Duration
+	Theme     web.Theme
+	// Welcome is the line under the logo on the tablet's first page; empty
+	// when there is to be none.
+	Welcome string
+	// Background is what lies behind the tablet's screens: one of the
+	// three above. Media without an uploaded file is none.
+	Background string
+	// Backdrop is the colour of a background that is one, as #RRGGBB.
+	// It is kept while another background is chosen.
+	Backdrop string
+	// Media is the logo and the background that were uploaded.
+	Media media.Shown
+	// Look names the stylesheets for this build and this theme, and
+	// changes with everything else a page shows that is set here.
+	Look string
+}
+
+// Site returns the site with the given code.
+func (c *Current) Site(code string) (Site, bool) {
+	for _, s := range c.Sites {
+		if s.Code == code {
+			return s, true
+		}
+	}
+	return Site{}, false
+}
+
+// Zone is the installation's clock: the first site's, and UTC while there
+// is no site.
+func (c *Current) Zone() *time.Location {
+	if len(c.Sites) == 0 {
+		return time.UTC
+	}
+	return c.Sites[0].Zone
+}
+
+// Headline is the organization's name, or what stands in for it.
+func (c *Current) Headline() string {
+	if c.Organization == "" {
+		return defaultHeadline
+	}
+	return c.Organization
+}
+
+// RetentionDays is the retention period in days, zero while undecided.
+func (c *Current) RetentionDays() int {
+	return int(c.Retention / (24 * time.Hour))
+}
+
+// Callback is the address Entra ID sends a sign-in back to, empty while
+// the public address is not set.
+func (c *Current) Callback() string {
+	if c.Address == nil {
+		return ""
+	}
+	return c.Address.String() + "/admin/callback"
+}
+
+// Live holds the settings of this moment and is how they are changed.
+type Live struct {
+	store   Store
+	build   string
+	media   *media.Library
+	current atomic.Pointer[Current]
+
+	mu      sync.Mutex // one change at a time
+	changed []func(*Current)
+}
+
+// Load reads the settings. build is the build's version, which is part of
+// the stylesheets' name. A stored theme that is not valid any more gives
+// way to the default one.
+func Load(ctx context.Context, db Store, build string) (*Live, error) {
+	l := &Live{store: db, build: build}
+	return l, l.reload(ctx)
+}
+
+// Get returns the settings of this moment.
+func (l *Live) Get() *Current {
+	return l.current.Load()
+}
+
+// OnChange registers what is told of every change, and tells it of the
+// settings as they are now.
+func (l *Live) OnChange(tell func(*Current)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.changed = append(l.changed, tell)
+	tell(l.Get())
+}
+
+// reload reads the database into a new Current.
+func (l *Live) reload(ctx context.Context) error {
+	stored, err := l.store.Sites(ctx)
+	if err != nil {
+		return err
+	}
+	values, err := l.store.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	c := &Current{Organization: values[keyOrganization], Theme: web.DefaultTheme()}
+	for _, site := range stored {
+		// A zone this build's time zone data lacks is shown in UTC: the
+		// site stays, and its page says which zone to enter again.
+		zone, err := time.LoadLocation(site.Zone)
+		if err != nil {
+			zone = time.UTC
+		}
+		c.Sites = append(c.Sites, Site{Code: site.Code, Name: site.Name, Zone: zone})
+	}
+	if address, err := parseAddress(values[keyAddress]); err == nil {
+		c.Address = address
+	}
+	if days, err := strconv.Atoi(values[keyRetention]); err == nil && days > 0 {
+		c.Retention = time.Duration(days) * 24 * time.Hour
+	}
+	if text := values[keyTheme]; text != "" {
+		if theme, err := web.ParseTheme(text); err == nil {
+			c.Theme = theme
+		}
+	}
+	c.Welcome = values[keyWelcome]
+	c.Media = l.media.Shown()
+	c.Backdrop = values[keyBackdrop]
+	if !web.ValidColor(c.Backdrop) {
+		c.Backdrop = defaultBackdrop
+	}
+	// An installation that has a background file and never chose shows
+	// the file, as it did before there was a choice.
+	switch mode := values[keyBackground]; {
+	case mode == BackgroundColor:
+		c.Background = BackgroundColor
+	case (mode == BackgroundMedia || mode == "") && c.Media.Background.Name != "":
+		c.Background = BackgroundMedia
+	default:
+		c.Background = BackgroundNone
+	}
+	c.Look = web.Look(l.build, c.Theme.String(), c.Organization, c.Welcome, c.Media.Logo.Name, c.Media.LogoDark.Name, c.Media.Background.Name, c.Background, c.Backdrop)
+	l.current.Store(c)
+	for _, tell := range l.changed {
+		tell(c)
+	}
+	return nil
+}
+
+// change runs one change under the lock and reads the result back.
+func (l *Live) change(ctx context.Context, write func() error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := write(); err != nil {
+		return err
+	}
+	return l.reload(ctx)
+}
+
+// ValidCode reports whether a site code is 2 to 8 capital letters or
+// digits, so that it is safe wherever it is shown or sent.
+func ValidCode(code string) bool {
+	if len(code) < 2 || len(code) > 8 {
+		return false
+	}
+	for _, c := range code {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseZone(name string) (*time.Location, error) {
+	zone, err := time.LoadLocation(name)
+	if err != nil || name == "" || name == "Local" {
+		return nil, Problem(fmt.Sprintf("The time zone %q is not known. It is written like America/New_York.", name))
+	}
+	return zone, nil
+}
+
+func parseAddress(text string) (*url.URL, error) {
+	u, err := url.Parse(text)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, Problem("The public address is an https address without a path, such as https://visitor.example.com.")
+	}
+	u.Path = ""
+	return u, nil
+}
+
+func tidyName(name string) (string, error) {
+	name = strings.Join(strings.Fields(name), " ")
+	if len([]rune(name)) > MaxName {
+		return "", Problem(fmt.Sprintf("A name has %d characters at most.", MaxName))
+	}
+	return name, nil
+}
+
+// SaveSite adds a site, or gives the site of that code its new name and
+// zone. A site's code is never changed: the record names it.
+func (l *Live) SaveSite(ctx context.Context, code, name, zone string) error {
+	code, zone = strings.TrimSpace(code), strings.TrimSpace(zone)
+	if !ValidCode(code) {
+		return Problem("A site's code is 2 to 8 capital letters or digits, such as HQ.")
+	}
+	name, err := tidyName(name)
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		name = code
+	}
+	if _, err := parseZone(zone); err != nil {
+		return err
+	}
+	if _, known := l.Get().Site(code); !known && len(l.Get().Sites) >= MaxSites {
+		return Problem(fmt.Sprintf("There are %d sites, which is as many as there can be.", MaxSites))
+	}
+	return l.change(ctx, func() error {
+		return l.store.PutSite(ctx, store.Site{Code: code, Name: name, Zone: zone})
+	})
+}
+
+// RemoveSite removes a site. Its visits stay in the record.
+func (l *Live) RemoveSite(ctx context.Context, code string) error {
+	return l.change(ctx, func() error {
+		err := l.store.RemoveSite(ctx, code)
+		if errors.Is(err, store.ErrInUse) {
+			return Problem("A tablet is still registered at " + code + ". Revoke it on the Kiosks page first.")
+		}
+		return err
+	})
+}
+
+// SaveGeneral stores the organization's name, the public address and the
+// retention period, each as it was typed. An empty one is undecided again.
+func (l *Live) SaveGeneral(ctx context.Context, organization, address, retention string) error {
+	organization, err := tidyName(organization)
+	if err != nil {
+		return err
+	}
+	address = strings.TrimSpace(address)
+	if address != "" {
+		u, err := parseAddress(address)
+		if err != nil {
+			return err
+		}
+		address = u.String()
+	}
+	retention = strings.TrimSpace(retention)
+	if retention != "" {
+		days, err := strconv.Atoi(retention)
+		if err != nil || days < 1 || days > MaxRetention {
+			return Problem(fmt.Sprintf("The retention period is a whole number of days, 1 to %d.", MaxRetention))
+		}
+		retention = strconv.Itoa(days)
+	}
+	return l.change(ctx, func() error {
+		return l.store.PutSettings(ctx, map[string]string{keyOrganization: organization, keyAddress: address, keyRetention: retention})
+	})
+}
+
+// SaveTheme stores the look.
+func (l *Live) SaveTheme(ctx context.Context, theme web.Theme) error {
+	theme.Light, theme.Dark = upper(theme.Light), upper(theme.Dark)
+	if err := theme.Valid(); err != nil {
+		return Problem("The look was not saved: " + strings.ReplaceAll(err.Error(), "\n", "; ") + ".")
+	}
+	return l.change(ctx, func() error {
+		return l.store.PutSettings(ctx, map[string]string{keyTheme: theme.String()})
+	})
+}
+
+// UseMedia names the library the logo and the background are kept in.
+// Without one there are none.
+func (l *Live) UseMedia(ctx context.Context, library *media.Library) error {
+	return l.change(ctx, func() error {
+		l.media = library
+		return nil
+	})
+}
+
+// SaveWelcome stores the line under the logo on the tablet's first page.
+// An empty one means there is none.
+func (l *Live) SaveWelcome(ctx context.Context, text string) error {
+	text = strings.Join(strings.Fields(text), " ")
+	if len([]rune(text)) > MaxWelcome {
+		return Problem(fmt.Sprintf("The welcome message has %d characters at most.", MaxWelcome))
+	}
+	return l.change(ctx, func() error {
+		return l.store.PutSettings(ctx, map[string]string{keyWelcome: text})
+	})
+}
+
+// PutMedia keeps an uploaded logo or background in its place. A background
+// that was just uploaded is the one that shows.
+func (l *Live) PutMedia(ctx context.Context, slot string, upload io.Reader) error {
+	// The file is read before the settings are held: an upload over a slow
+	// link would otherwise keep every other change waiting for as long as
+	// it takes.
+	_, err := l.media.Put(slot, upload)
+	var refused media.Problem
+	if errors.As(err, &refused) {
+		return Problem(refused)
+	}
+	if err != nil {
+		return err
+	}
+	return l.change(ctx, func() error {
+		if slot != media.Background {
+			return nil
+		}
+		return l.store.PutSettings(ctx, map[string]string{keyBackground: BackgroundMedia})
+	})
+}
+
+// CSS is the rules every stylesheet starts with: the theme's, and the
+// colour behind the tablet's screens where the background is one.
+func (c *Current) CSS() string {
+	css := c.Theme.CSS()
+	if c.Background == BackgroundColor {
+		css += ":root{--backdrop:" + c.Backdrop + "}\n"
+	}
+	return css
+}
+
+// SaveBackground chooses what lies behind the tablet's screens: nothing,
+// a colour, or the uploaded file, which has to be there.
+func (l *Live) SaveBackground(ctx context.Context, mode, color string) error {
+	change := map[string]string{keyBackground: mode}
+	switch mode {
+	case BackgroundNone:
+	case BackgroundColor:
+		color = strings.ToUpper(strings.TrimSpace(color))
+		if !web.ValidColor(color) {
+			return Problem("The background colour is written as #RRGGBB.")
+		}
+		change[keyBackdrop] = color
+	case BackgroundMedia:
+		if l.Get().Media.Background.Name == "" {
+			return Problem("Upload a picture or a video first: there is none to show.")
+		}
+	default:
+		return Problem("The background is none, a colour, or the uploaded picture or video.")
+	}
+	return l.change(ctx, func() error {
+		return l.store.PutSettings(ctx, change)
+	})
+}
+
+// RemoveMedia empties the place of a logo or of the background.
+func (l *Live) RemoveMedia(ctx context.Context, slot string) error {
+	return l.change(ctx, func() error {
+		return l.media.Remove(slot)
+	})
+}
+
+func upper(p web.Palette) web.Palette {
+	return web.Palette{Ink: strings.ToUpper(p.Ink), Accent: strings.ToUpper(p.Accent), Surface: strings.ToUpper(p.Surface)}
+}
+
+// Seed takes the settings a release before this one read from its settings
+// file, VISITOR_BASE_URL, VISITOR_SITES and VISITOR_RETENTION_DAYS, for each
+// thing that nobody has set yet, so that an installation that is upgraded,
+// or provisioned with such a file, starts set up. It returns what it took,
+// and the values it could not take, which stop nothing.
+func (l *Live) Seed(ctx context.Context, getenv func(string) string) (took []string, errs []error) {
+	c := l.Get()
+	if raw := strings.TrimSpace(getenv("VISITOR_SITES")); raw != "" && len(c.Sites) == 0 {
+		for _, part := range strings.Split(raw, ",") {
+			code, zone, _ := strings.Cut(strings.TrimSpace(part), "=")
+			if err := l.SaveSite(ctx, code, "", zone); err != nil {
+				errs = append(errs, fmt.Errorf("VISITOR_SITES: %q: %w", part, err))
+				continue
+			}
+			took = append(took, "site "+code)
+		}
+	}
+	c = l.Get()
+	address, retention := "", ""
+	if c.Address != nil {
+		address = c.Address.String()
+	} else if raw := strings.TrimSpace(getenv("VISITOR_BASE_URL")); raw != "" {
+		if _, err := parseAddress(raw); err != nil {
+			errs = append(errs, fmt.Errorf("VISITOR_BASE_URL: %w", err))
+		} else {
+			address = raw
+			took = append(took, "the public address")
+		}
+	}
+	if c.Retention > 0 {
+		retention = strconv.Itoa(c.RetentionDays())
+	} else if raw := strings.TrimSpace(getenv("VISITOR_RETENTION_DAYS")); raw != "" {
+		if days, err := strconv.Atoi(raw); err != nil || days < 1 || days > MaxRetention {
+			errs = append(errs, errors.New("VISITOR_RETENTION_DAYS has to be a whole number of days, 1 or more"))
+		} else {
+			retention = raw
+			took = append(took, "the retention period")
+		}
+	}
+	if len(took) > 0 {
+		if err := l.SaveGeneral(ctx, c.Organization, address, retention); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return took, errs
+}

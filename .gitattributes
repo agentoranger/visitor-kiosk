@@ -1,0 +1,16 @@
+# The kiosk builds and runs on Alpine Linux: every text file is LF, in the
+# repository and in the working folder, whatever the computer it is edited on.
+* text=auto eol=lf
+
+# Windows' own script formats keep CRLF, should one ever be added.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+*.png  binary
+*.jpg  binary
+*.ico  binary
+*.pdf  binary
+*.woff2 binary
+*.db   binary
+*.apk  binary

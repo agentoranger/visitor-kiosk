@@ -1,0 +1,649 @@
+package admin
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/agentoranger/visitor-kiosk/internal/backup"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+const (
+	host    = "visitor.example.com"
+	off     = "Backups are off. Visit records exist only in this container."
+	noWhere = "Backups stay in this container. Visit records exist only in this container."
+)
+
+var (
+	sshForm = url.Values{
+		"schedule": {"daily"}, "time": {"02:30"}, "destination": {"ssh"},
+		"ssh_host": {"backup.example.com"}, "ssh_port": {"2222"}, "ssh_user": {"kiosk"}, "ssh_folder": {"backups/visitor"},
+	}
+	smbForm = url.Values{
+		"schedule": {"daily"}, "time": {"02:30"}, "destination": {"smb"},
+		"smb_server": {"files.example.com"}, "smb_share": {"Backups"}, "smb_folder": {"kiosk"},
+		"smb_user": {"svc_kiosk"}, "smb_domain": {"EXAMPLE"}, "smb_password": {"s3cret-Pa55"},
+	}
+)
+
+// with returns a copy of a form with some of its fields changed.
+func with(form url.Values, changes ...string) url.Values {
+	out := url.Values{}
+	for key, values := range form {
+		out[key] = values
+	}
+	for i := 0; i < len(changes); i += 2 {
+		out.Set(changes[i], changes[i+1])
+	}
+	return out
+}
+
+func (f *fixture) save(session map[string]string, form url.Values) {
+	f.t.Helper()
+	if w := f.request("POST", "/admin/backup", session, form); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/backup" {
+		f.t.Fatalf("saving the backup settings: %d %s", w.Code, w.Body)
+	}
+}
+
+func (f *fixture) backupPage(session map[string]string) string {
+	f.t.Helper()
+	w := f.request("GET", "/admin/backup", session, nil)
+	if w.Code != http.StatusOK {
+		f.t.Fatalf("the backup page: %d %s", w.Code, w.Body)
+	}
+	return w.Body.String()
+}
+
+// dataFile reads a file of the data directory.
+func (f *fixture) dataFile(name string) string {
+	f.t.Helper()
+	body, err := os.ReadFile(filepath.Join(f.dir, filepath.FromSlash(name)))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(body)
+}
+
+// staged lists what waits in the data directory for the next start.
+func (f *fixture) staged() []string {
+	f.t.Helper()
+	var names []string
+	for _, pattern := range []string{"pending*", "upload*", "before-*"} {
+		found, err := filepath.Glob(filepath.Join(f.dir, pattern))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		for _, path := range found {
+			names = append(names, filepath.Base(path))
+		}
+	}
+	return names
+}
+
+func TestTheBackupNoticeIsOnEveryPageWhileNoBackupLeavesTheContainer(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	pages := []string{"/admin/visits", "/admin/visits/" + id(1), "/admin/nda", "/admin/kiosks", "/admin/verify", "/admin/backup"}
+	shows := func(want string) {
+		t.Helper()
+		for _, target := range pages {
+			page := f.request("GET", target, session, nil).Body.String()
+			if got := strings.Count(page, `class="notice"`); (want == "") != (got == 0) || !strings.Contains(page, want) {
+				t.Errorf("%s: %d notices, want %q", target, got, want)
+			}
+		}
+	}
+	shows(off)
+	// It is a notice and not an alert.
+	if list := f.alerts.List(); len(list) != 0 {
+		t.Errorf("alerts: %v", list)
+	}
+	f.save(session, url.Values{"schedule": {"daily"}, "time": {"02:30"}, "destination": {"local"}})
+	shows(noWhere)
+	f.save(session, sshForm)
+	shows("")
+	f.save(session, with(sshForm, "schedule", "off"))
+	shows(off)
+
+	// Only a signed-in admin is told.
+	if out := f.request("POST", "/admin/logout", session, url.Values{}).Body.String(); strings.Contains(out, "Backups are off") {
+		t.Error("the signed-out page carries the notice")
+	}
+}
+
+func TestBackupSettings(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+
+	// A fresh install: everything off, nothing made, nothing started.
+	page := f.backupPage(session)
+	for _, want := range []string{
+		"No backup was made yet.", `value="off" checked`, `value="local" checked`, `name="time" required value="01:00"`,
+		"on the clock of America/New_York", "makes its own key pair when SSH is first chosen",
+		`<code>visitor.example.com</code>`, `pattern="visitor\.example\.com"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page of a fresh install lacks %q", want)
+		}
+	}
+	if len(f.programs) != 0 {
+		t.Errorf("programs were started: %q", f.programs)
+	}
+
+	f.save(session, sshForm)
+	page = f.backupPage(session)
+	for _, want := range []string{
+		`value="daily" checked`, `value="ssh" checked`, `name="time" required value="02:30"`,
+		`name="ssh_host" maxlength="255" spellcheck="false" value="backup.example.com"`, `name="ssh_port" inputmode="numeric" size="5" value="2222"`,
+		`value="kiosk"`, `value="backups/visitor"`,
+		// The public half of the key the service made for itself.
+		"<code>ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq visitor-kiosk</code>",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page after saving lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "the private half") {
+		t.Error("the page shows the private key")
+	}
+	if len(f.programs) != 1 || !strings.HasPrefix(f.programs[0], "/usr/bin/ssh-keygen ") {
+		t.Errorf("programs: %q", f.programs)
+	}
+	if !strings.Contains(f.logs.String(), `"route":"POST /admin/backup","status":303`) ||
+		!strings.Contains(f.logs.String(), `"admin":"admin@example.com","user":1,"schedule":"daily","destination":"ssh"`) {
+		t.Errorf("the save is not logged with its admin: %s", f.logs)
+	}
+
+	// A field outside its allow-list: the page says so, shows what was
+	// typed, and stores nothing.
+	saved := f.backups.Settings()
+	refusals := map[string]url.Values{
+		"The SSH host may hold":   with(sshForm, "ssh_host", "-oProxyCommand=id"),
+		"The SSH user may hold":   with(sshForm, "ssh_user", "kiosk;id"),
+		"The SSH folder may hold": with(sshForm, "ssh_folder", "back ups"),
+		"The SSH port is a":       with(sshForm, "ssh_port", "ssh"),
+		"The SSH host is needed":  with(sshForm, "ssh_host", " "),
+		"The SMB share may hold":  with(smbForm, "smb_share", "Back$(id)ups"),
+		"The SMB server may hold": with(smbForm, "smb_server", "files.example.com/../x"),
+		"The SMB password is":     with(smbForm, "smb_password", ""),
+		"The SMB password may be": with(smbForm, "smb_password", "two\nlines"),
+		"Choose a schedule":       with(sshForm, "schedule", "hourly"),
+		"The time of day is":      with(sshForm, "time", "noon"),
+		"Choose a destination":    with(sshForm, "destination", "ftp"),
+	}
+	for want, form := range refusals {
+		w := f.request("POST", "/admin/backup", session, form)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) || !strings.Contains(w.Body.String(), `class="problem"`) {
+			t.Errorf("%q: %d %s", want, w.Code, w.Body)
+		}
+	}
+	w := f.request("POST", "/admin/backup", session, with(sshForm, "ssh_host", "-oProxyCommand=id"))
+	if !strings.Contains(w.Body.String(), `value="-oProxyCommand=id"`) {
+		t.Error("the refused value is not shown back for a correction")
+	}
+	if got := f.backups.Settings(); got != saved {
+		t.Errorf("a refused form changed the settings: %+v", got)
+	}
+	if len(f.programs) != 1 {
+		t.Errorf("a refused form started a program: %q", f.programs[1:])
+	}
+
+	// The recorded host key is shown as a fingerprint, and forgotten on
+	// request.
+	hosts := filepath.Join(f.dir, "backup", "known_hosts")
+	key := base64.StdEncoding.EncodeToString(append([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"), make([]byte, 32)...))
+	if err := os.WriteFile(hosts, []byte("[backup.example.com]:2222 ssh-ed25519 "+key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page = f.backupPage(session)
+	if !strings.Contains(page, "<code>[backup.example.com]:2222 ssh-ed25519 SHA256:") || !strings.Contains(page, `name="forget"`) {
+		t.Errorf("the page does not show the recorded host key: %s", page)
+	}
+	f.save(session, with(sshForm, "forget", "1"))
+	if _, err := os.Stat(hosts); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the host key was not forgotten: %v", err)
+	}
+	if page = f.backupPage(session); strings.Contains(page, "SHA256:") || strings.Contains(page, `name="forget"`) {
+		t.Error("the page still shows a host key")
+	}
+}
+
+// No page and no log line returns the SMB password.
+func TestTheSMBPasswordIsStoredOnceAndNeverShown(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	const password = "s3cret-Pa55"
+	if page := f.backupPage(session); strings.Contains(page, "stored; leave empty to keep") {
+		t.Error("the page says a password is stored")
+	}
+	f.save(session, smbForm)
+
+	// A save without a password keeps it, around a changed share.
+	f.save(session, with(smbForm, "smb_password", "", "smb_share", "Archive"))
+	if got := f.dataFile("backup/smb.credentials"); got != "username = svc_kiosk\npassword = "+password+"\ndomain = EXAMPLE\n" {
+		t.Errorf("the credentials file: %q", got)
+	}
+
+	// A copy that works, and one that fails.
+	f.request("POST", "/admin/backup/run", session, url.Values{})
+	f.copyFails = errors.New("exit status 1")
+	failed := f.request("POST", "/admin/backup/run", session, url.Values{})
+	refused := f.request("POST", "/admin/backup", session, with(smbForm, "smb_server", "bad server"))
+
+	page := f.backupPage(session)
+	if !strings.Contains(page, "stored; leave empty to keep") || !strings.Contains(page, `value="Archive"`) {
+		t.Errorf("the page: %s", page)
+	}
+	for what, text := range map[string]string{
+		"the page":                page,
+		"the page of a failure":   failed.Body.String(),
+		"the page of a refusal":   refused.Body.String(),
+		"the log":                 f.logs.String(),
+		"the settings file":       f.dataFile("backup/settings.json"),
+		"the last result's file":  f.dataFile("backup/last.json"),
+		"the programs' arguments": strings.Join(f.programs, "\n"),
+	} {
+		if strings.Contains(text, password) || strings.Contains(text, "s3cret") {
+			t.Errorf("%s holds the password", what)
+		}
+	}
+	if len(f.programs) != 2 || !strings.Contains(f.programs[1], "/usr/bin/smbclient //files.example.com/Archive ") {
+		t.Errorf("programs: %q", f.programs)
+	}
+}
+
+// Back up now runs the job the schedule runs. A failed copy raises the
+// alert, and the next success clears it.
+func TestBackUpNow(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.save(session, sshForm)
+
+	w := f.request("POST", "/admin/backup/run", session, url.Values{})
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/backup" {
+		t.Fatalf("back up now: %d %s", w.Code, w.Body)
+	}
+	page := f.backupPage(session)
+	for _, want := range []string{"It worked.", "<code>visitor-thursday.db</code>", "<dd>SSH</dd>", "Dec 10, 2026 12:00:00 PM EST"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page after a backup lacks %q", want)
+		}
+	}
+	if len(f.programs) != 2 || !strings.HasPrefix(f.programs[1], "/usr/bin/scp ") ||
+		!strings.HasSuffix(f.programs[1], " -- ./visitor-thursday.db kiosk@backup.example.com:backups/visitor/visitor-thursday.db") {
+		t.Errorf("programs: %q", f.programs)
+	}
+	// The snapshot is the database itself.
+	if body := f.dataFile("snapshots/visitor-thursday.db"); !strings.HasPrefix(body, "SQLite format 3\x00") {
+		t.Error("the snapshot is no database")
+	}
+	if list := f.alerts.List(); len(list) != 0 {
+		t.Errorf("alerts after a backup that worked: %v", list)
+	}
+
+	f.copyFails = errors.New("exit status 255")
+	w = f.request("POST", "/admin/backup/run", session, url.Values{})
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "The backup failed.") ||
+		!strings.Contains(w.Body.String(), "It failed: scp: exit status 255: Connection refused") {
+		t.Errorf("a failed backup: %d %s", w.Code, w.Body)
+	}
+	if list := f.alerts.List(); len(list) != 1 || list[0] != web.BackupFailed {
+		t.Errorf("alerts after a failed backup: %v", list)
+	}
+	if page := f.request("GET", "/admin/visits", session, nil).Body.String(); !strings.Contains(page, "The last backup failed. The Backups page says why.") {
+		t.Error("no banner after a failed backup")
+	}
+	if !strings.Contains(f.logs.String(), `"route":"POST /admin/backup/run","status":500`) || !strings.Contains(f.logs.String(), `"error":"scp: exit status 255: Connection refused"`) {
+		t.Errorf("the failure is not in the log: %s", f.logs)
+	}
+
+	f.copyFails = nil
+	if w := f.request("POST", "/admin/backup/run", session, url.Values{}); w.Code != http.StatusSeeOther {
+		t.Fatalf("the next backup: %d", w.Code)
+	}
+	if list := f.alerts.List(); len(list) != 0 {
+		t.Errorf("alerts after the next success: %v", list)
+	}
+}
+
+// query reads one value from a database file.
+func query(t *testing.T, path, statement string, into any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(statement).Scan(into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) download(session map[string]string) []byte {
+	f.t.Helper()
+	w := f.request("GET", "/admin/backup/download", session, nil)
+	if w.Code != http.StatusOK || !bytes.HasPrefix(w.Body.Bytes(), []byte("SQLite format 3\x00")) {
+		f.t.Fatalf("download: %d", w.Code)
+	}
+	if got := w.Header().Get("Content-Disposition"); got != `attachment; filename="visitor-2026-12-10-1200.db"` {
+		f.t.Errorf("the download's name: %s", got)
+	}
+	if got := w.Header().Get("Content-Type"); got != "application/vnd.sqlite3" {
+		f.t.Errorf("the download's type: %s", got)
+	}
+	return w.Body.Bytes()
+}
+
+func TestDownload(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	f.checkIn(2, "Raj Patel", "Initech", start)
+
+	body := f.download(session)
+	path := filepath.Join(t.TempDir(), "downloaded.db")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var events int
+	if query(t, path, "SELECT COUNT(*) FROM event", &events); events != 2 {
+		t.Errorf("the download holds %d events", events)
+	}
+	// A download is not a backup, and leaves nothing behind.
+	if !f.backups.Last().At.IsZero() {
+		t.Errorf("the download counted as a backup: %+v", f.backups.Last())
+	}
+	if left, _ := os.ReadDir(filepath.Join(f.dir, "snapshots")); len(left) != 0 {
+		t.Errorf("the download left %v", left)
+	}
+	if !strings.Contains(f.logs.String(), `"route":"GET /admin/backup/download","status":200`) || !strings.Contains(f.logs.String(), `"bytes":`) {
+		t.Errorf("the download is not logged: %s", f.logs)
+	}
+}
+
+// upload sends the restore form as a browser does: the confirmation first,
+// then the file.
+func (f *fixture) upload(session map[string]string, confirm string, file []byte) *httptest.ResponseRecorder {
+	f.t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("confirm", confirm); err != nil {
+		f.t.Fatal(err)
+	}
+	part, err := form.CreateFormFile("file", "visitor.db")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := part.Write(file); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", origin+RestorePath, &body)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	for name, value := range session {
+		r.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+// backupFiles reads everything the backups keep, to compare before and
+// after.
+func (f *fixture) backupFiles() map[string]string {
+	f.t.Helper()
+	files := map[string]string{}
+	for _, name := range []string{"settings.json", "smb.credentials", "id_ed25519", "id_ed25519.pub", "last.json"} {
+		files[name] = f.dataFile("backup/" + name)
+	}
+	return files
+}
+
+func TestRestoreFromAFile(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	session := f.signIn()
+	f.save(session, sshForm)
+	f.save(session, with(smbForm, "destination", "ssh", "ssh_host", "backup.example.com", "ssh_user", "kiosk"))
+	f.request("POST", "/admin/backup/run", session, url.Values{})
+	settings := f.backupFiles()
+
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	snapshot := f.download(session)
+	f.checkIn(2, "Raj Patel", "Initech", start)
+	old, err := f.store.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A snapshot whose append-only trigger was removed.
+	spoiled := filepath.Join(t.TempDir(), "spoiled.db")
+	if err := os.WriteFile(spoiled, snapshot, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", spoiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DROP TRIGGER event_no_delete"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	noTrigger, err := os.ReadFile(spoiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refusals := []struct {
+		name    string
+		confirm string
+		file    []byte
+		code    int
+		want    string
+	}{
+		{"without the host name", "", snapshot, 400, "Nothing was restored: type visitor.example.com to confirm."},
+		{"with another name", "visitor.example.org", snapshot, 400, "Nothing was restored: type visitor.example.com to confirm."},
+		{"a file that is no database", host, bytes.Repeat([]byte("no database "), 500), 422, "Nothing was restored. The file is not a whole SQLite database"},
+		{"an empty file", host, nil, 422, "Nothing was restored. The file is not a database of this kiosk"},
+		{"a snapshot without a trigger", host, noTrigger, 422, "Nothing was restored. The file&#39;s schema is not the one this kiosk makes: the trigger event_no_delete is missing."},
+		{"a file past the limit", host, make([]byte, 2<<20), 413, "Nothing was restored: the file is larger than 64 MB."},
+	}
+	for _, tt := range refusals {
+		w := f.upload(session, tt.confirm, tt.file)
+		if w.Code != tt.code || !strings.Contains(w.Body.String(), tt.want) {
+			t.Errorf("%s: %d %s", tt.name, w.Code, w.Body)
+		}
+		if left := f.staged(); len(left) != 0 || f.restarts != 0 {
+			t.Errorf("%s: left %v, %d restarts", tt.name, left, f.restarts)
+		}
+	}
+	// A form that is no upload at all.
+	if w := f.request("POST", RestorePath, session, url.Values{"confirm": {host}}); w.Code != http.StatusBadRequest || f.restarts != 0 {
+		t.Errorf("a form without a file: %d", w.Code)
+	}
+	if head, _ := f.store.Head(ctx); head != old {
+		t.Errorf("a refused upload changed the database: %+v", head)
+	}
+
+	// The snapshot itself is taken. The host name is no secret, and its
+	// case is not held against whoever types it.
+	w := f.upload(session, " Visitor.Example.COM ", snapshot)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "The database is being replaced") || f.restarts != 1 {
+		t.Fatalf("the restore: %d, %d restarts: %s", w.Code, f.restarts, w.Body)
+	}
+	if !strings.Contains(f.logs.String(), `"admin":"admin@example.com","user":1,"staged":"restore"`) {
+		t.Errorf("the restore is not logged with its admin: %s", f.logs)
+	}
+	// Until the restart, nothing more is taken.
+	if w := f.upload(session, host, snapshot); w.Code != http.StatusConflict || f.restarts != 1 {
+		t.Errorf("a second restore: %d, %d restarts", w.Code, f.restarts)
+	}
+	if w := f.request("POST", "/admin/backup/reset", session, url.Values{"confirm": {host}}); w.Code != http.StatusConflict || f.restarts != 1 {
+		t.Errorf("a reset while a restore waits: %d, %d restarts", w.Code, f.restarts)
+	}
+
+	// The restart: the swap happens before the database is opened.
+	f.store.Close()
+	replaced, err := store.ApplyPending(ctx, f.path, f.now)
+	if err != nil || replaced == nil {
+		t.Fatalf("the restart: %+v, %v", replaced, err)
+	}
+	if replaced.Kind != visit.Restore || replaced.By != "admin@example.com" || replaced.Replaced != old {
+		t.Errorf("the replacement: %+v, want a restore over %+v", replaced, old)
+	}
+	s, err := store.Open(ctx, f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// The new chain starts where the snapshot ended, with the event that
+	// names the old head.
+	var kind, head string
+	query(t, f.path, "SELECT type FROM event ORDER BY seq DESC LIMIT 1", &kind)
+	query(t, f.path, "SELECT replaced_head FROM event ORDER BY seq DESC LIMIT 1", &head)
+	if kind != "restore" || head != old.Hash {
+		t.Errorf("the newest event is a %s that names %s, want a restore that names %s", kind, head, old.Hash)
+	}
+	if report, err := s.Verify(ctx, nil); err != nil || !report.OK() || report.Events != 2 {
+		t.Errorf("verify after the restore: %+v, %v", report, err)
+	}
+	if _, err := s.Record(ctx, id(1)); err != nil {
+		t.Errorf("the visit of the snapshot: %v", err)
+	}
+	if _, err := s.Record(ctx, id(2)); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the visit after the snapshot: %v", err)
+	}
+	// Every admin signs in again.
+	if _, err := s.Session(ctx, session["__Host-admin"], f.now); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the session after the restore: %v", err)
+	}
+	// The old database is kept aside, whole.
+	var events int
+	if query(t, filepath.Join(f.dir, "before-restore.db"), "SELECT COUNT(*) FROM event", &events); events != 2 {
+		t.Errorf("the database kept aside holds %d events", events)
+	}
+	query(t, filepath.Join(f.dir, "before-restore.db"), "SELECT row_hash FROM event ORDER BY seq DESC LIMIT 1", &head)
+	if head != old.Hash {
+		t.Errorf("the database kept aside ends at %s", head)
+	}
+
+	// The backup settings are not in the database: they are as they were.
+	for name, before := range settings {
+		if after := f.dataFile("backup/" + name); after != before {
+			t.Errorf("backup/%s changed with the restore", name)
+		}
+	}
+}
+
+func TestReset(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	session := f.signIn()
+	f.save(session, sshForm)
+	f.save(session, with(smbForm, "destination", "ssh", "ssh_host", "backup.example.com", "ssh_user", "kiosk"))
+	f.request("POST", "/admin/backup/run", session, url.Values{})
+	settings := f.backupFiles()
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	old, err := f.store.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, confirm := range []string{"", "yes", "visitor.example.org"} {
+		w := f.request("POST", "/admin/backup/reset", session, url.Values{"confirm": {confirm}})
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Nothing was reset: type visitor.example.com to confirm.") {
+			t.Errorf("a reset confirmed with %q: %d %s", confirm, w.Code, w.Body)
+		}
+	}
+	if left := f.staged(); len(left) != 0 || f.restarts != 0 {
+		t.Fatalf("a refused reset left %v, %d restarts", left, f.restarts)
+	}
+
+	w := f.request("POST", "/admin/backup/reset", session, url.Values{"confirm": {host}})
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "The database is being replaced") || f.restarts != 1 {
+		t.Fatalf("the reset: %d, %d restarts: %s", w.Code, f.restarts, w.Body)
+	}
+	if !strings.Contains(f.logs.String(), `"admin":"admin@example.com","user":1,"staged":"reset"`) {
+		t.Errorf("the reset is not logged with its admin: %s", f.logs)
+	}
+	// The record is whole until the restart.
+	if head, _ := f.store.Head(ctx); head != old {
+		t.Errorf("the reset changed the database before the restart: %+v", head)
+	}
+
+	f.store.Close()
+	replaced, err := store.ApplyPending(ctx, f.path, f.now)
+	if err != nil || replaced == nil {
+		t.Fatalf("the restart: %+v, %v", replaced, err)
+	}
+	if replaced.Kind != visit.Reset || replaced.By != "admin@example.com" || replaced.Replaced != old {
+		t.Errorf("the replacement: %+v, want a reset over %+v", replaced, old)
+	}
+	s, err := store.Open(ctx, f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var kind, head string
+	var events int
+	query(t, f.path, "SELECT COUNT(*) FROM event", &events)
+	query(t, f.path, "SELECT type FROM event", &kind)
+	query(t, f.path, "SELECT replaced_head FROM event", &head)
+	if events != 1 || kind != "reset" || head != old.Hash {
+		t.Errorf("%d events, the first a %s that names %s", events, kind, head)
+	}
+	// No visits, no NDA text, no enrolled kiosks.
+	if _, err := s.CurrentNDA(ctx); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("an NDA text after the reset: %v", err)
+	}
+	if list, err := s.Kiosks(ctx); err != nil || len(list) != 0 {
+		t.Errorf("kiosks after the reset: %v, %v", list, err)
+	}
+	if list, err := s.Visits(ctx, store.Filter{}); err != nil || len(list) != 0 {
+		t.Errorf("visits after the reset: %v, %v", list, err)
+	}
+	query(t, filepath.Join(f.dir, "before-reset.db"), "SELECT row_hash FROM event ORDER BY seq DESC LIMIT 1", &head)
+	if head != old.Hash {
+		t.Errorf("the database kept aside ends at %s", head)
+	}
+
+	for name, before := range settings {
+		if after := f.dataFile("backup/" + name); after != before {
+			t.Errorf("backup/%s changed with the reset", name)
+		}
+	}
+	// The backups go on as they were set.
+	again, err := backup.New(backup.Options{Root: mustRoot(t, f.dir), Snapshot: s.Snapshot, Run: f.program, Zone: f.now.Location()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Settings(); got != f.backups.Settings() || !again.HasPassword() || again.PublicKey() == "" {
+		t.Errorf("the backups after the reset: %+v", got)
+	}
+}
+
+func mustRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
+}

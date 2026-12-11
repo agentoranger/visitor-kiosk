@@ -1,0 +1,1003 @@
+package admin
+
+import (
+	"context"
+	"database/sql"
+	"encoding/csv"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/auth"
+	"github.com/agentoranger/visitor-kiosk/internal/backup"
+	"github.com/agentoranger/visitor-kiosk/internal/media"
+	"github.com/agentoranger/visitor-kiosk/internal/oidctest"
+	"github.com/agentoranger/visitor-kiosk/internal/settings"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/system"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+	frontend "github.com/agentoranger/visitor-kiosk/web"
+)
+
+// The handler tests run the routes behind the real middleware, against a
+// real database in a temporary file and a stand-in identity provider.
+
+const (
+	origin   = "https://visitor.example.com"
+	version  = "v1.2.3-abc1234"
+	role     = "Kiosk.Admin"
+	hostRole = "Kiosk.Host"
+)
+
+// noon in New York on the test's day.
+var start = time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)
+
+type fixture struct {
+	t        *testing.T
+	store    *store.Store
+	path     string
+	admin    *Handler
+	sources  *auth.Sources
+	handler  http.Handler
+	now      time.Time
+	provider *oidctest.Provider
+	idp      *httptest.Server
+	alerts   *web.Alerts
+	logs     *strings.Builder
+	kiosk    store.Kiosk
+	nda      store.NDA
+
+	// dir is the data directory. A stand-in takes the place of every
+	// program the backups start: programs lists what was started, and
+	// copyFails is what the copies answer with.
+	dir       string
+	backups   *backup.Service
+	programs  []string
+	copyFails error
+	// restarts counts how often the service was asked to restart.
+	restarts int
+	// settings are what an Administrator set: two sites, the address, a year.
+	settings *settings.Live
+	// system is what is asked of root's run, and answers the folder a test
+	// writes root's answers in.
+	system  *system.Desk
+	answers string
+	// addresses counts the addresses the password sign-ins came from.
+	addresses int
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	ctx := t.Context()
+	f := &fixture{t: t, now: start, alerts: &web.Alerts{}, logs: &strings.Builder{}}
+	f.dir = t.TempDir()
+	f.path = filepath.Join(f.dir, "visitor.db")
+	s, err := store.Open(ctx, f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	f.store = s
+
+	f.provider, err = oidctest.New("client-id", "client-secret", origin+"/admin/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.provider.User, f.provider.Roles = "admin@example.com", []string{"Something.Else", role}
+	f.idp = httptest.NewTLSServer(f.provider.Handler())
+	t.Cleanup(f.idp.Close)
+	f.provider.Issuer = f.idp.URL
+
+	templates, err := fs.Sub(frontend.Files, "templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eastern, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	f.backups, err = backup.New(backup.Options{Root: root, Snapshot: s.Snapshot, Zone: eastern, Run: f.program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Entra ID is on, with the stand-in as its provider and two app roles.
+	f.sources, err = auth.New(auth.Options{Root: root, RedirectURL: origin + "/admin/callback", Client: f.idp.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sources.Save(auth.Settings{OIDC: auth.OIDC{On: true, Issuer: f.idp.URL, ClientID: "client-id", AdminRole: role, HostRole: hostRole}}, "client-secret", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.settings, err = settings.Load(ctx, s, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	library, err := media.Open(filepath.Join(f.dir, "media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.settings.UseMedia(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+	seed := map[string]string{"VISITOR_BASE_URL": origin, "VISITOR_SITES": "NYC=America/New_York,STL=America/Chicago", "VISITOR_RETENTION_DAYS": "365"}
+	if _, wrong := f.settings.Seed(ctx, func(key string) string { return seed[key] }); len(wrong) != 0 {
+		t.Fatal(wrong)
+	}
+	f.answers = t.TempDir()
+	if f.system, err = system.Open(root, f.answers); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(Options{
+		Store:     s,
+		Sources:   f.sources,
+		Passwords: auth.Passwords{Rounds: 1000},
+		Backup:    f.backups,
+		System:    f.system,
+		Settings:  f.settings,
+		Icon:      frontend.Icon,
+		Restart:   func() { f.restarts++ },
+		Alerts:    f.alerts,
+		Now:       func() time.Time { return f.now },
+		Version:   version,
+		Templates: templates,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.admin = h
+	mux := http.NewServeMux()
+	h.Register(mux)
+	mux.Handle(media.Pattern, library)
+	// The restore takes a megabyte here, and an upload for the tablet's
+	// first page two, so that a test can send more.
+	f.handler = web.Stack(slog.New(slog.NewJSONHandler(f.logs, nil)), map[string]int64{RestorePath: 1 << 20, CertificatePath: MaxCertificate, MediaPath: 2 << 20, BackgroundPath: 2 << 20}, mux)
+
+	if f.nda, err = s.PublishNDA(ctx, "Keep it confidential.\n\nAll of it.", "first@example.com", f.now); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := s.CreateKiosk(ctx, "NYC", "Front lobby", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.Enroll(ctx, code, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.kiosk, err = s.KioskByToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// program stands in for the programs the backups start. ssh-keygen makes
+// its two files; a copy does nothing but answer.
+func (f *fixture) program(_ context.Context, _, program string, args ...string) ([]byte, error) {
+	f.programs = append(f.programs, program+" "+strings.Join(args, " "))
+	if strings.HasSuffix(program, "ssh-keygen") {
+		key := args[len(args)-1]
+		if err := os.WriteFile(key, []byte("the private half\n"), 0o600); err != nil {
+			return nil, err
+		}
+		return nil, os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq visitor-kiosk\n"), 0o644)
+	}
+	if f.copyFails != nil {
+		return []byte("Connection refused\n"), f.copyFails
+	}
+	return nil, nil
+}
+
+// request sends one request as a browser on the admin pages would.
+func (f *fixture) request(method, target string, cookies map[string]string, form url.Values, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	f.t.Helper()
+	var body *strings.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	} else {
+		body = strings.NewReader("")
+	}
+	r := httptest.NewRequest(method, origin+target, body)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	if form != nil {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for name, value := range cookies {
+		r.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	for _, fn := range edit {
+		fn(r)
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+func cookie(w *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// begin starts a sign-in and takes it through the provider: it returns the
+// callback's query and the login cookie that goes with it.
+func (f *fixture) begin() (url.Values, string) {
+	f.t.Helper()
+	login := f.request("GET", "/admin/login/oidc", nil, nil)
+	if login.Code != http.StatusFound {
+		f.t.Fatalf("login: %d %s", login.Code, login.Body)
+	}
+	state := cookie(login, "__Host-login")
+	if state == nil || !state.Secure || !state.HttpOnly || state.SameSite != http.SameSiteLaxMode || state.MaxAge != 600 {
+		f.t.Fatalf("the login cookie: %+v", state)
+	}
+	client := f.idp.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	answer, err := client.Get(login.Header().Get("Location"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	answer.Body.Close()
+	back, err := url.Parse(answer.Header.Get("Location"))
+	if err != nil || answer.StatusCode != http.StatusFound || !strings.HasPrefix(back.String(), origin+"/admin/callback?") {
+		f.t.Fatalf("the provider answered %d to %q", answer.StatusCode, answer.Header.Get("Location"))
+	}
+	return back.Query(), state.Value
+}
+
+// signIn signs in as whoever the provider says and returns the session's
+// cookies.
+func (f *fixture) signIn() map[string]string {
+	f.t.Helper()
+	query, login := f.begin()
+	w := f.request("GET", "/admin/callback?"+query.Encode(), map[string]string{"__Host-login": login}, nil)
+	session := cookie(w, "__Host-admin")
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/" || session == nil {
+		f.t.Fatalf("callback: %d %s", w.Code, w.Body)
+	}
+	return map[string]string{"__Host-admin": session.Value}
+}
+
+func id(n int) string {
+	return "3f2b8c1e-5d4a-4f6b-9a7c-00000000000" + string(rune('0'+n))
+}
+
+func (f *fixture) checkIn(n int, name, company string, at time.Time) {
+	f.t.Helper()
+	d := visit.Detail{VisitID: id(n), Name: name, Company: company, Email: "guest@example.org", Host: "Sam Host", Purpose: "Meeting", USPerson: true}
+	if _, err := f.store.CheckIn(f.t.Context(), f.kiosk, d, f.nda.ID, "", at); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	f := setup(t)
+	query, login := f.begin()
+	w := f.request("GET", "/admin/callback?"+query.Encode(), map[string]string{"__Host-login": login}, nil)
+	session := cookie(w, "__Host-admin")
+	if session == nil || !session.Secure || !session.HttpOnly || session.SameSite != http.SameSiteLaxMode ||
+		session.Path != "/" || session.Domain != "" || session.MaxAge != 8*60*60 {
+		t.Fatalf("the session cookie: %+v", session)
+	}
+	if gone := cookie(w, "__Host-login"); gone == nil || gone.MaxAge >= 0 {
+		t.Errorf("the login cookie was not removed: %+v", gone)
+	}
+	page := f.request("GET", "/admin/visits", map[string]string{"__Host-admin": session.Value}, nil)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "admin@example.com") {
+		t.Errorf("the first page: %d %s", page.Code, page.Body)
+	}
+	// The log names the admin and never holds the session id.
+	if !strings.Contains(f.logs.String(), `"admin":"admin@example.com"`) || strings.Contains(f.logs.String(), session.Value) {
+		t.Errorf("log: %s", f.logs)
+	}
+
+	// The code worked once: the same callback again is refused.
+	again := f.request("GET", "/admin/callback?"+query.Encode(), map[string]string{"__Host-login": login}, nil)
+	if again.Code != http.StatusBadRequest || cookie(again, "__Host-admin") != nil {
+		t.Errorf("a callback played twice: %d", again.Code)
+	}
+}
+
+func TestSignInRefuses(t *testing.T) {
+	tests := []struct {
+		name string
+		// provider changes what the provider does; callback changes what
+		// comes back to the service.
+		provider func(*oidctest.Provider)
+		callback func(query url.Values, cookies map[string]string)
+		code     int
+		logged   string
+	}{
+		{name: "a callback without a sign-in started here",
+			callback: func(_ url.Values, cookies map[string]string) { delete(cookies, "__Host-login") },
+			code:     400, logged: "no sign-in was started"},
+		{name: "a state that is another sign-in's",
+			callback: func(query url.Values, _ map[string]string) { query.Set("state", "SOMEONEELSESSTATE") },
+			code:     400, logged: "the state is not this sign-in's"},
+		{name: "an error from the provider",
+			callback: func(query url.Values, _ map[string]string) { query.Del("code"); query.Set("error", "access_denied") },
+			code:     400, logged: "the provider answered access_denied"},
+		{name: "a code the provider never gave",
+			callback: func(query url.Values, _ map[string]string) { query.Set("code", "MADEUPCODE") },
+			code:     400, logged: "the provider refused the code"},
+		{name: "a token for another audience",
+			provider: func(p *oidctest.Provider) { p.Audience = "another-client" },
+			code:     400, logged: "the ID token is not valid"},
+		{name: "a token from another issuer",
+			provider: func(p *oidctest.Provider) { p.IssuerNow = "https://login.example.net" },
+			code:     400, logged: "the ID token is not valid"},
+		{name: "an expired token",
+			provider: func(p *oidctest.Provider) { p.Expired = true },
+			code:     400, logged: "the ID token is not valid"},
+		{name: "a token signed with another key",
+			provider: func(p *oidctest.Provider) { p.Forged = true },
+			code:     400, logged: "the ID token is not valid"},
+		{name: "a token with another sign-in's nonce",
+			provider: func(p *oidctest.Provider) { p.Nonce = "ANOTHERNONCE" },
+			code:     400, logged: "the nonce is not this sign-in's"},
+		{name: "an account without the admin role",
+			provider: func(p *oidctest.Provider) { p.Roles = []string{"Something.Else"} },
+			code:     403, logged: `"admin":"admin@example.com"`},
+		{name: "an account without any role",
+			provider: func(p *oidctest.Provider) { p.Roles = nil },
+			code:     403, logged: `"admin":"admin@example.com"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setup(t)
+			if tt.provider != nil {
+				tt.provider(f.provider)
+			}
+			query, login := f.begin()
+			cookies := map[string]string{"__Host-login": login}
+			if tt.callback != nil {
+				tt.callback(query, cookies)
+			}
+			w := f.request("GET", "/admin/callback?"+query.Encode(), cookies, nil)
+			if w.Code != tt.code || cookie(w, "__Host-admin") != nil {
+				t.Errorf("%d, session cookie %v: %s", w.Code, cookie(w, "__Host-admin"), w.Body)
+			}
+			if !strings.Contains(f.logs.String(), tt.logged) {
+				t.Errorf("the log does not say %q: %s", tt.logged, f.logs)
+			}
+			var sessions int
+			if err := rawQuery(f, "SELECT COUNT(*) FROM admin_session", &sessions); err != nil || sessions != 0 {
+				t.Errorf("%d sessions, %v", sessions, err)
+			}
+		})
+	}
+}
+
+// rawQuery reads one value straight from the database file.
+func rawQuery(f *fixture, query string, into any) error {
+	db, err := sql.Open("sqlite", "file:"+f.path+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.QueryRow(query).Scan(into)
+}
+
+func TestTheProviderIsOnlyNeededToSignIn(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.idp.Close()
+	// A signed-in admin goes on working.
+	if w := f.request("GET", "/admin/visits", session, nil); w.Code != http.StatusOK {
+		t.Errorf("a page while the provider is down: %d", w.Code)
+	}
+
+	// A service that never reached its provider says so and tries again.
+	g := setup(t)
+	g.idp.Close()
+	if w := g.request("GET", "/admin/login/oidc", nil, nil); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "could not be reached") {
+		t.Errorf("a sign-in while the provider is down: %d %s", w.Code, w.Body)
+	}
+}
+
+// adminRoutes is every staff route, with a path that matches it and who it
+// answers. It is written out here, apart from the handler's own list, so
+// that a route added there without a thought for who may use it fails
+// TestEveryRouteNamesWhoItAnswers.
+var adminRoutes = []struct {
+	method, pattern, path string
+	needs                 int
+}{
+	{"GET", "/admin/login", "/admin/login", anyone},
+	{"POST", "/admin/login", "/admin/login", anyone},
+	{"GET", "/admin/login/oidc", "/admin/login/oidc", anyone},
+	{"GET", "/admin/callback", "/admin/callback", anyone},
+	{"POST", "/admin/logout", "/admin/logout", anyone},
+	{"GET", "/admin/account", "/admin/account", self},
+	{"POST", "/admin/account", "/admin/account", self},
+	{"GET", "/admin/{$}", "/admin/", staff},
+	{"GET", "/admin/visits", "/admin/visits", staff},
+	{"GET", "/admin/visits/{id}", "/admin/visits/3f2b8c1e-5d4a-4f6b-9a7c-000000000001", staff},
+	{"POST", "/admin/visits/{id}/checkout", "/admin/visits/3f2b8c1e-5d4a-4f6b-9a7c-000000000001/checkout", staff},
+	{"GET", "/admin/export.csv", "/admin/export.csv", staff},
+	{"GET", "/admin/expected", "/admin/expected", staff},
+	{"POST", "/admin/expected", "/admin/expected", staff},
+	{"POST", "/admin/expected/{id}/remove", "/admin/expected/ABCDEFGHIJKLMNOPQRSTUVWXYZ/remove", staff},
+	{"GET", "/admin/nda", "/admin/nda", admin},
+	{"POST", "/admin/nda", "/admin/nda", admin},
+	{"GET", "/admin/kiosks", "/admin/kiosks", admin},
+	{"POST", "/admin/kiosks", "/admin/kiosks", admin},
+	{"POST", "/admin/kiosks/{id}/revoke", "/admin/kiosks/1/revoke", admin},
+	{"GET", "/admin/verify", "/admin/verify", admin},
+	{"POST", "/admin/verify", "/admin/verify", admin},
+	{"GET", "/admin/backup", "/admin/backup", admin},
+	{"POST", "/admin/backup", "/admin/backup", admin},
+	{"POST", "/admin/backup/run", "/admin/backup/run", admin},
+	{"GET", "/admin/backup/download", "/admin/backup/download", admin},
+	{"POST", "/admin/backup/restore", "/admin/backup/restore", admin},
+	{"POST", "/admin/backup/reset", "/admin/backup/reset", admin},
+	{"GET", "/admin/users", "/admin/users", admin},
+	{"POST", "/admin/users", "/admin/users", admin},
+	{"POST", "/admin/users/{id}", "/admin/users/1", admin},
+	{"GET", "/admin/sources", "/admin/sources", admin},
+	{"POST", "/admin/sources", "/admin/sources", admin},
+	{"GET", "/admin/sites", "/admin/sites", admin},
+	{"POST", "/admin/sites", "/admin/sites", admin},
+	{"POST", "/admin/sites/{code}/remove", "/admin/sites/STL/remove", admin},
+	{"GET", "/admin/settings", "/admin/settings", admin},
+	{"POST", "/admin/settings", "/admin/settings", admin},
+	{"GET", "/admin/appearance", "/admin/appearance", admin},
+	{"POST", "/admin/appearance", "/admin/appearance", admin},
+	{"POST", "/admin/appearance/welcome", "/admin/appearance/welcome", admin},
+	{"POST", "/admin/appearance/background", "/admin/appearance/background", admin},
+	{"POST", "/admin/appearance/media", "/admin/appearance/media", admin},
+	{"POST", "/admin/appearance/media/remove", "/admin/appearance/media/remove", admin},
+	{"GET", "/admin/web", "/admin/web", admin},
+	{"POST", "/admin/web", "/admin/web", admin},
+	{"GET", "/admin/certificate", "/admin/certificate", admin},
+	{"POST", "/admin/certificate", "/admin/certificate", admin},
+	{"POST", "/admin/certificate/self", "/admin/certificate/self", admin},
+	{"POST", "/admin/certificate/request", "/admin/certificate/request", admin},
+	{"GET", "/admin/certificate/request.csr", "/admin/certificate/request.csr", admin},
+	{"POST", "/admin/certificate/request/remove", "/admin/certificate/request/remove", admin},
+	{"GET", "/admin/updates", "/admin/updates", admin},
+	{"POST", "/admin/updates", "/admin/updates", admin},
+	{"POST", "/admin/updates/run", "/admin/updates/run", admin},
+	{"GET", "/admin/database", "/admin/database", admin},
+	{"POST", "/admin/database", "/admin/database", admin},
+	{"POST", "/admin/database/run", "/admin/database/run", admin},
+	{"POST", "/admin/database/restart", "/admin/database/restart", admin},
+}
+
+// routeForm is a form that would change something on every route that
+// takes one, were it let through.
+func routeForm() url.Values {
+	return url.Values{"text": {"A new text."}, "site": {"NYC"}, "label": {"Side door"},
+		"schedule": {"daily"}, "time": {"02:30"}, "destination": {"local"}, "confirm": {"visitor.example.com"},
+		"signin": {"mallory"}, "name": {"Mallory"}, "role": {"administrator"}, "password": {"a password of length"},
+		"action": {"disable"}, "factor": {"on"}, "ldap_on": {"on"},
+		"code": {"LAX"}, "zone": {"America/Los_Angeles"}, "organization": {"Mallory and Co"}, "retention": {"1"}, "preset": {"Ember"},
+		"tls": {"1.2"}, "group": {"x25519"}, "names": {"mallory.example.com"}, "hour": {"13"}, "day": {"mon"}, "synchronous": {"NORMAL"}, "cache": {"64"}, "busy": {"9"}, "checkpoint": {"100"}, "welcome": {"Mallory was here"}, "slot": {"logo"}, "background": {"color"}, "color": {"#FF00FF"}}
+}
+
+func TestNoAdminRouteAnswersAStranger(t *testing.T) {
+	f := setup(t)
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+	session := f.signIn()
+
+	strangers := map[string]map[string]string{
+		"no cookie":         nil,
+		"a made-up session": {"__Host-admin": strings.Repeat("A", 52)},
+		"the kiosk's token": {"__Host-kiosk": strings.Repeat("B", 52)},
+	}
+	check := func(who string, cookies map[string]string) {
+		t.Helper()
+		for _, route := range adminRoutes {
+			if route.needs == anyone {
+				continue
+			}
+			form := routeForm()
+			if route.method == "GET" {
+				form = nil
+			}
+			w := f.request(route.method, route.path, cookies, form)
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/login" || w.Body.Len() > 100 {
+				t.Errorf("%s, %s %s: %d %s", who, route.method, route.path, w.Code, w.Body)
+			}
+		}
+	}
+	for who, cookies := range strangers {
+		check(who, cookies)
+	}
+
+	// Idle for half an hour, and eight hours after the sign-in however busy.
+	f.now = start.Add(31 * time.Minute)
+	check("an idle session", session)
+	f.now = start
+	busy := f.signIn()
+	for f.now.Before(start.Add(8 * time.Hour)) {
+		if w := f.request("GET", "/admin/kiosks", busy, nil); w.Code != http.StatusOK {
+			t.Fatalf("a busy session at %s: %d", f.now.Sub(start), w.Code)
+		}
+		f.now = f.now.Add(29 * time.Minute)
+	}
+	check("a session of eight hours", busy)
+
+	// Nothing a stranger sent changed anything.
+	if list, _ := f.store.NDAs(t.Context()); len(list) != 1 {
+		t.Errorf("%d NDA texts", len(list))
+	}
+	if rec, err := f.store.Record(t.Context(), id(1)); err != nil || rec.Visit.State != store.StateOpen {
+		t.Errorf("a stranger closed a visit: %+v, %v", rec.Visit.State, err)
+	}
+	if list, _ := f.store.ExpectedGuests(t.Context(), nil); len(list) != 0 {
+		t.Errorf("a stranger entered an expected guest: %+v", list)
+	}
+	if f.backups.Settings().Schedule != backup.Off || !f.backups.Last().At.IsZero() || f.restarts != 0 {
+		t.Errorf("backups: %+v, %+v, %d restarts", f.backups.Settings(), f.backups.Last(), f.restarts)
+	}
+	if list, _ := f.store.Kiosks(t.Context()); len(list) != 1 || !list[0].RevokedAt.IsZero() {
+		t.Errorf("kiosks: %+v", list)
+	}
+}
+
+func TestSignOut(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	w := f.request("POST", "/admin/logout", session, url.Values{})
+	if gone := cookie(w, "__Host-admin"); w.Code != http.StatusOK || gone == nil || gone.MaxAge >= 0 || !strings.Contains(w.Body.String(), "signed out") {
+		t.Errorf("sign out: %d %s", w.Code, w.Body)
+	}
+	if again := f.request("GET", "/admin/visits", session, nil); again.Code != http.StatusSeeOther {
+		t.Errorf("the old cookie still works: %d", again.Code)
+	}
+}
+
+func TestACrossSiteRequestIsRefused(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	crossSite := func(r *http.Request) {
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		r.Header.Set("Origin", "https://evil.example")
+	}
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+	entered, err := f.store.Expect(t.Context(), store.Expected{Site: "NYC", Day: f.day(0), Name: "Ada Lovelace", Host: "Sam Host", Purpose: "Meeting", EnteredBy: "admin@example.com"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posts := map[string]url.Values{
+		"/admin/nda":                           {"text": {"Nothing is confidential."}},
+		"/admin/kiosks":                        {"site": {"NYC"}, "label": {"Mine"}},
+		"/admin/kiosks/1/revoke":               {},
+		"/admin/verify":                        {},
+		"/admin/backup":                        {"schedule": {"daily"}, "time": {"02:30"}, "destination": {"local"}},
+		"/admin/backup/run":                    {},
+		"/admin/backup/restore":                {"confirm": {"visitor.example.com"}},
+		"/admin/backup/reset":                  {"confirm": {"visitor.example.com"}},
+		"/admin/logout":                        {},
+		"/admin/login":                         {"name": {"admin"}, "password": {"password"}},
+		"/admin/account":                       {"action": {"password"}},
+		"/admin/users":                         {"signin": {"mallory"}, "name": {"Mallory"}, "role": {"administrator"}, "password": {"a password of length"}},
+		"/admin/users/1":                       {"action": {"role"}, "role": {"host"}},
+		"/admin/sources":                       {"factor": {"on"}},
+		"/admin/visits/" + id(1) + "/checkout": {},
+		"/admin/expected":                      {"site": {"NYC"}, "day": {f.day(0)}, "name": {"Mallory"}, "host": {"Sam Host"}, "purpose": {"Mischief"}},
+		"/admin/expected/" + entered.ID + "/remove": {},
+	}
+	for path, form := range posts {
+		if w := f.request("POST", path, session, form, crossSite); w.Code != http.StatusForbidden {
+			t.Errorf("POST %s from another site: %d", path, w.Code)
+		}
+	}
+	if list, _ := f.store.NDAs(t.Context()); len(list) != 1 {
+		t.Error("a cross-site request published an NDA text")
+	}
+	if rec, err := f.store.Record(t.Context(), id(1)); err != nil || rec.Visit.State != store.StateOpen {
+		t.Errorf("a cross-site request closed a visit: %+v, %v", rec.Visit.State, err)
+	}
+	if list, _ := f.store.ExpectedGuests(t.Context(), nil); len(list) != 1 || list[0].ID != entered.ID {
+		t.Errorf("a cross-site request reached the expected guests: %+v", list)
+	}
+	if f.backups.Settings().Schedule != backup.Off || !f.backups.Last().At.IsZero() || f.restarts != 0 {
+		t.Error("a cross-site request reached the backups")
+	}
+	if w := f.request("GET", "/admin/kiosks", session, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Enrolled") {
+		t.Errorf("after the cross-site requests: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSearch(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", start.Add(-48*time.Hour))
+	f.checkIn(2, "Raj Patel", "Initech", start)
+	if err := f.store.CheckOut(t.Context(), f.kiosk, id(2), start.Add(-time.Hour), start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.checkIn(3, "<b>Mallory</b>", "", start)
+
+	rows := func(target string) string {
+		t.Helper()
+		w := f.request("GET", target, session, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", target, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	all := rows("/admin/visits")
+	for _, want := range []string{"Jane Doe", "Raj Patel", "&lt;b&gt;Mallory&lt;/b&gt;", "Checked out", "Dec 10, 2026 12:00:00 PM EST", "Dec 10, 2026 1:00:00 PM EST", "/admin/visits/" + id(1)} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the list lacks %q", want)
+		}
+	}
+	if strings.Contains(all, "<b>Mallory") {
+		t.Error("a guest's markup reached the page as markup")
+	}
+
+	tests := map[string][]string{
+		"/admin/visits?q=initech":                        {"Raj Patel"},
+		"/admin/visits?q=sam":                            {"Jane Doe", "Raj Patel", "Mallory"},
+		"/admin/visits?from=2026-12-10":                  {"Raj Patel", "Mallory"},
+		"/admin/visits?to=2026-12-09":                    {"Jane Doe"},
+		"/admin/visits?from=2026-12-08&to=2026-12-08":    {"Jane Doe"},
+		"/admin/visits?site=STL":                         {},
+		"/admin/visits?site=NYC&q=doe&from=2026-12-01":   {"Jane Doe"},
+		"/admin/visits?q=%25":                            {},
+		"/admin/visits?q=nobody":                         {},
+		"/admin/visits?from=2026-12-11&to=2026-12-31":    {},
+		"/admin/visits?q=" + url.QueryEscape("' OR 1=1"): {},
+	}
+	for target, want := range tests {
+		body := rows(target)
+		for _, name := range []string{"Jane Doe", "Raj Patel", "Mallory"} {
+			if got := strings.Contains(body, name); got != slices.Contains(want, name) {
+				t.Errorf("%s: %s listed is %v", target, name, got)
+			}
+		}
+		if len(want) == 0 && !strings.Contains(body, "No visits match") {
+			t.Errorf("%s: no word that nothing matched", target)
+		}
+	}
+	for _, target := range []string{"/admin/visits?from=yesterday", "/admin/visits?to=12/10/2026", "/admin/visits?site=XYZ"} {
+		if w := f.request("GET", target, session, nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "The search is not valid") {
+			t.Errorf("%s: %d", target, w.Code)
+		}
+	}
+	// The log names the route and the admin, and never what was searched.
+	if strings.Contains(f.logs.String(), "initech") || strings.Contains(f.logs.String(), "Jane") {
+		t.Errorf("the log holds a search: %s", f.logs)
+	}
+}
+
+func TestTheVisitRecord(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	// The text changes after the visit: the record keeps the one agreed to.
+	if _, err := f.store.PublishNDA(t.Context(), "A newer text.", "admin@example.com", start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.CheckOut(t.Context(), f.kiosk, id(1), start.Add(-time.Hour), start.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	record, err := f.store.Record(t.Context(), id(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := f.request("GET", "/admin/visits/"+id(1), session, nil)
+	body := w.Body.String()
+	for _, want := range []string{
+		"Jane Doe of Acme agreed to NDA version 1 at NYC on Dec 10, 2026 12:00:00 PM EST.",
+		"<p>Keep it confidential.</p>", "<p>All of it.</p>",
+		f.nda.SHA256, "first@example.com",
+		"guest@example.org", "Sam Host", "Meeting", "Front lobby (kiosk 1)",
+		"Checked out, Dec 10, 2026 2:00:00 PM EST",
+		record.Events[0].RowHash, record.Events[1].RowHash, record.Events[0].DetailDigest,
+		"Checked in and agreed to the NDA",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the record lacks %q", want)
+		}
+	}
+	if w.Code != http.StatusOK || strings.Contains(body, "A newer text.") {
+		t.Errorf("%d; the record shows a text the guest never saw", w.Code)
+	}
+	if !strings.Contains(f.logs.String(), `"visit":"`+id(1)+`"`) {
+		t.Errorf("the view was not logged with the visit's id: %s", f.logs)
+	}
+
+	for _, target := range []string{"/admin/visits/" + id(9), "/admin/visits/nonsense"} {
+		if w := f.request("GET", target, session, nil); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", target, w.Code)
+		}
+	}
+
+	// After the purge the record still shows that the visit took place.
+	if _, err := f.store.Purge(t.Context(), start.Add(time.Hour), start.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	purged := f.request("GET", "/admin/visits/"+id(1), session, nil).Body.String()
+	if strings.Contains(purged, "Jane") || strings.Contains(purged, "Acme") || strings.Contains(purged, "guest@example.org") {
+		t.Errorf("a purged record names the guest: %s", purged)
+	}
+	for _, want := range []string{"A guest whose details were since purged agreed to NDA version 1", "Details purged at the end of the retention period", record.Events[0].RowHash} {
+		if !strings.Contains(purged, want) {
+			t.Errorf("the purged record lacks %q", want)
+		}
+	}
+	if list := f.request("GET", "/admin/visits", session, nil).Body.String(); !strings.Contains(list, "Details purged") {
+		t.Error("the list does not mark the purged visit")
+	}
+}
+
+func TestExport(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "=HYPERLINK(\"http://evil.example\",\"Jane\")", "+1 Corp", start.Add(-48*time.Hour))
+	f.checkIn(2, "Raj Patel", "@Initech", start)
+	f.checkIn(3, "-Dash, \"Quote\"", "Acme", start)
+	if _, err := f.store.AutoClose(t.Context(), "NYC", start.Add(-24*time.Hour), start.Add(-23*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	w := f.request("GET", "/admin/export.csv?from=2026-12-01&site=NYC", session, nil)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/csv; charset=utf-8" ||
+		w.Header().Get("Content-Disposition") != `attachment; filename="visits-NYC-2026-12-01.csv"` {
+		t.Fatalf("%d %v", w.Code, w.Header())
+	}
+	records, err := csv.NewReader(strings.NewReader(w.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 4 || records[0][3] != "name" || len(records[0]) != 14 {
+		t.Fatalf("records: %v", records)
+	}
+	// Newest first. Every cell a guest typed that a spreadsheet would run
+	// starts with an apostrophe.
+	if got := records[1][3]; got != `'-Dash, "Quote"` {
+		t.Errorf("name: %q", got)
+	}
+	if got := records[2][4]; got != "'@Initech" {
+		t.Errorf("company: %q", got)
+	}
+	jane := records[3]
+	if jane[3] != `'=HYPERLINK("http://evil.example","Jane")` || jane[4] != "'+1 Corp" {
+		t.Errorf("the formula row: %q", jane)
+	}
+	for _, record := range records[1:] {
+		for i, value := range record {
+			if value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0])) {
+				t.Errorf("cell %d starts a formula: %q", i, value)
+			}
+		}
+	}
+	// The visit the service closed is never shown as a guest's check-out.
+	if jane[10] != "Closed by the system" || jane[2] != "2026-12-08T12:00:00-05:00" || jane[11] != "2026-12-09T13:00:00-05:00" {
+		t.Errorf("state and times: %q", jane)
+	}
+	if !strings.Contains(f.logs.String(), `"exported":3`) {
+		t.Errorf("the export was not logged with its size: %s", f.logs)
+	}
+
+	if w := f.request("GET", "/admin/export.csv?from=soon", session, nil); w.Code != http.StatusBadRequest {
+		t.Errorf("an export of a search that is not valid: %d", w.Code)
+	}
+}
+
+func TestPublishingAnNDAText(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	page := f.request("GET", "/admin/nda", session, nil).Body.String()
+	if !strings.Contains(page, "In use: version 1") || !strings.Contains(page, "<p>All of it.</p>") || !strings.Contains(page, f.nda.SHA256) {
+		t.Errorf("the page: %s", page)
+	}
+
+	refused := map[string]string{
+		"   \r\n ": "The text is empty",
+		"Keep it confidential.\r\n\r\nAll of it.\r\n": "That is the text already in use",
+	}
+	for text, want := range refused {
+		w := f.request("POST", "/admin/nda", session, url.Values{"text": {text}})
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%q: %d", text, w.Code)
+		}
+	}
+
+	f.now = start.Add(10 * time.Minute)
+	w := f.request("POST", "/admin/nda", session, url.Values{"text": {"  A newer text.\r\n\r\n<i>Second</i> paragraph.  "}})
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/nda" {
+		t.Fatalf("publish: %d %s", w.Code, w.Body)
+	}
+	current, err := f.store.CurrentNDA(t.Context())
+	if err != nil || current.ID != 2 || current.Body != "A newer text.\n\n<i>Second</i> paragraph." || current.PublishedBy != "admin@example.com" {
+		t.Errorf("stored: %+v, %v", current, err)
+	}
+	page = f.request("GET", "/admin/nda", session, nil).Body.String()
+	for _, want := range []string{"In use: version 2", "&lt;i&gt;Second&lt;/i&gt; paragraph.", "first@example.com", "admin@example.com", f.nda.SHA256, current.SHA256} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if !strings.Contains(f.logs.String(), `"nda":2`) {
+		t.Errorf("the publish was not logged with the version: %s", f.logs)
+	}
+	// A text over the request limit is refused whole, not cut.
+	long := f.request("POST", "/admin/nda", session, url.Values{"text": {strings.Repeat("a", web.MaxBody)}})
+	if long.Code != http.StatusRequestEntityTooLarge || !strings.Contains(long.Body.String(), "Nothing was changed") {
+		t.Errorf("a text over the limit: %d", long.Code)
+	}
+	if list, _ := f.store.NDAs(t.Context()); len(list) != 2 {
+		t.Errorf("%d texts", len(list))
+	}
+}
+
+func TestKiosks(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+
+	w := f.request("POST", "/admin/kiosks", session, url.Values{"site": {"STL"}, "label": {"  Side   door "}})
+	found := regexp.MustCompile(`<code class="big">([A-Z2-7]{8})</code>`).FindStringSubmatch(w.Body.String())
+	if w.Code != http.StatusOK || found == nil || !strings.Contains(w.Body.String(), "Enroll Side door at STL") {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	code := found[1]
+	// The code is on that one answer and nowhere after it.
+	list := f.request("GET", "/admin/kiosks", session, nil).Body.String()
+	if strings.Contains(list, code) || strings.Contains(f.logs.String(), code) || !strings.Contains(list, "Waiting for its code until Dec 10, 2026 11:10:00 AM CST") {
+		t.Errorf("the list: %s", list)
+	}
+	token, err := f.store.Enroll(t.Context(), code, f.now)
+	if err != nil {
+		t.Fatalf("the code does not enroll: %v", err)
+	}
+
+	refused := []url.Values{
+		{"site": {"XYZ"}, "label": {"Lobby"}},
+		{"site": {"NYC"}, "label": {"  "}},
+		{"site": {"NYC"}, "label": {strings.Repeat("a", 51)}},
+		{"site": {"NYC"}, "label": {"Lobby\u0000"}},
+	}
+	for _, form := range refused {
+		if w := f.request("POST", "/admin/kiosks", session, form); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), `class="big"`) {
+			t.Errorf("%v: %d", form, w.Code)
+		}
+	}
+
+	w = f.request("POST", "/admin/kiosks/2/revoke", session, url.Values{})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body)
+	}
+	if _, err := f.store.KioskByToken(t.Context(), token); err == nil {
+		t.Error("the revoked kiosk's token still works")
+	}
+	list = f.request("GET", "/admin/kiosks", session, nil).Body.String()
+	if !strings.Contains(list, "Revoked Dec 10, 2026") || strings.Count(list, `/revoke"`) != 1 {
+		t.Errorf("the list after the revoke: %s", list)
+	}
+	for _, target := range []string{"/admin/kiosks/2/revoke", "/admin/kiosks/99/revoke", "/admin/kiosks/x/revoke"} {
+		if w := f.request("POST", target, session, url.Values{}); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", target, w.Code)
+		}
+	}
+	if !strings.Contains(f.logs.String(), `"route":"POST /admin/kiosks/{id}/revoke","status":303`) || !strings.Contains(f.logs.String(), `"kiosk":2`) {
+		t.Errorf("the revoke was not logged: %s", f.logs)
+	}
+}
+
+func TestVerifyAndTheAlertBanner(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	f.checkIn(2, "Raj Patel", "Initech", start)
+	head, err := f.store.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.checkIn(3, "Ana Silva", "", start)
+
+	page := f.request("GET", "/admin/verify", session, nil).Body.String()
+	newest, _ := f.store.Head(t.Context())
+	if !strings.Contains(page, newest.Hash) || !strings.Contains(page, "<code>3</code>") {
+		t.Errorf("the page does not show the head: %s", page)
+	}
+
+	verify := func(form url.Values) (int, string) {
+		t.Helper()
+		w := f.request("POST", "/admin/verify", session, form)
+		return w.Code, w.Body.String()
+	}
+	if code, body := verify(url.Values{}); code != http.StatusOK || !strings.Contains(body, "The record is whole: 3 events") {
+		t.Errorf("verify: %d %s", code, body)
+	}
+	if code, body := verify(url.Values{"seq": {"2"}, "hash": {" " + strings.ToUpper(head.Hash) + " "}}); code != http.StatusOK || !strings.Contains(body, "It still contains the recorded head") {
+		t.Errorf("verify against a recorded head: %d %s", code, body)
+	}
+	for _, form := range []url.Values{
+		{"seq": {"2"}}, {"hash": {head.Hash}}, {"seq": {"two"}, "hash": {head.Hash}}, {"seq": {"2"}, "hash": {"xyz"}}, {"seq": {"0"}, "hash": {head.Hash}},
+	} {
+		if code, body := verify(form); code != http.StatusBadRequest || !strings.Contains(body, "A recorded head is") {
+			t.Errorf("%v: %d", form, code)
+		}
+	}
+	if len(f.alerts.List()) != 0 {
+		t.Fatalf("alerts: %v", f.alerts.List())
+	}
+
+	// A head that the chain does not contain: the record was rewritten or
+	// cut short since, or so this recorded head says.
+	wrong := strings.Repeat("ab", 32)
+	code, body := verify(url.Values{"seq": {"2"}, "hash": {wrong}})
+	if code != http.StatusOK || !strings.Contains(body, "The record failed its check: 1 problem in 3 events") || !strings.Contains(body, "does not contain the recorded head 2 "+wrong) {
+		t.Errorf("verify against a head that is not there: %d %s", code, body)
+	}
+	if list := f.alerts.List(); len(list) != 1 || list[0] != web.ChainBroken {
+		t.Errorf("alerts: %v", list)
+	}
+	// The banner is on every page, in words, and only for a signed-in admin.
+	for _, target := range []string{"/admin/visits", "/admin/nda", "/admin/kiosks", "/admin/verify", "/admin/backup"} {
+		if page := f.request("GET", target, session, nil).Body.String(); !strings.Contains(page, `class="alert"`) || !strings.Contains(page, "The record failed its check. Run Verify") {
+			t.Errorf("%s shows no banner", target)
+		}
+	}
+	f.alerts.Set(web.UpdateFailed, true)
+	f.alerts.Set(web.CertificateExpiring, true)
+	f.alerts.Set(web.BackupFailed, true)
+	if page := f.request("GET", "/admin/visits", session, nil).Body.String(); strings.Count(page, `class="alert"`) != 4 {
+		t.Errorf("four alerts, and the page shows %d", strings.Count(page, `class="alert"`))
+	}
+	if out := f.request("POST", "/admin/logout", session, url.Values{}).Body.String(); strings.Contains(out, `class="alert"`) {
+		t.Error("the signed-out page shows the alerts")
+	}
+
+	// A Verify that passes clears the alert.
+	session = f.signIn()
+	if _, body := verify(url.Values{}); !strings.Contains(body, "The record is whole") {
+		t.Errorf("verify: %s", body)
+	}
+	if slices.Contains(f.alerts.List(), web.ChainBroken) {
+		t.Error("the alert stayed after a Verify that passed")
+	}
+	if !strings.Contains(f.logs.String(), `"events":3,"problems":1`) {
+		t.Errorf("the verify was not logged with what it found: %s", f.logs)
+	}
+}
+
+func TestEveryAdminPageCarriesTheSecurityHeadersAndNothingInline(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", start)
+	inline := []*regexp.Regexp{
+		regexp.MustCompile(`<script`),
+		regexp.MustCompile(`<style`),
+		regexp.MustCompile(`\sstyle=`),
+		regexp.MustCompile(`\son[a-z]+=`),
+		regexp.MustCompile(`(?:src|href|action)="(?:https?:)?//`),
+	}
+	for _, target := range []string{"/admin/visits", "/admin/visits/" + id(1), "/admin/expected", "/admin/nda", "/admin/kiosks", "/admin/verify", "/admin/backup", "/admin/users", "/admin/sources", "/admin/login",
+		"/admin/", "/admin/sites", "/admin/settings", "/admin/appearance", "/admin/web", "/admin/certificate", "/admin/updates", "/admin/database"} {
+		w := f.request("GET", target, session, nil)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: %d", target, w.Code)
+		}
+		if w.Header().Get("Content-Security-Policy") == "" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: headers %v", target, w.Header())
+		}
+		for _, pattern := range inline {
+			if found := pattern.FindString(w.Body.String()); found != "" {
+				t.Errorf("%s holds %q", target, found)
+			}
+		}
+	}
+}

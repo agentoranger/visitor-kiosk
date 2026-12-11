@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Visitor check-in</title>
+<link rel="icon" href="{{.Static}}/icon.svg">
+<link rel="stylesheet" href="{{.Styles}}/kiosk.css">
+<script type="module" src="{{.Static}}/kiosk.js"></script>
+</head>
+<body{{if .Backed}} class="backed"{{end}} data-version="{{.Version}}" data-nda="{{.NDA}}" data-look="{{.Look}}">
+{{if .Video}}<video class="backdrop" src="{{.Background}}" autoplay muted loop playsinline disablepictureinpicture disableremoteplayback aria-hidden="true"></video>
+{{else if .Background}}<img class="backdrop" src="{{.Background}}" alt="">
+{{end}}<main>
+
+<section id="welcome" aria-labelledby="welcome-title">
+  <h1 id="welcome-title" tabindex="-1">{{if .Logo}}<picture>{{with .LogoDark}}<source srcset="{{.}}" media="(prefers-color-scheme: dark)">{{end}}<img class="logo" src="{{.Logo}}" alt="{{.Headline}}"></picture>{{else}}{{.Headline}}{{end}}</h1>
+  {{with .Welcome}}<p class="lead">{{.}}</p>
+  {{end}}<div class="choices">
+    <button type="button" class="primary" data-go="about">{{icon "sign-in"}}Check in</button>
+    <button type="button" data-go="checkout">{{icon "sign-out"}}Check out</button>
+  </div>
+</section>
+
+<section id="about" aria-labelledby="about-title" hidden inert>
+  <h1 id="about-title" tabindex="-1">About you</h1>
+  <form autocomplete="off">
+    <p class="ahead"><button type="button" data-go="expected">I am expected</button> <span>Tap it if your host entered your visit ahead of time.</span></p>
+    <label>Full name
+      <input name="name" required maxlength="100" inputmode="text" autocapitalize="words" enterkeyhint="next" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Company <small>optional</small>
+      <input name="company" maxlength="100" inputmode="text" autocapitalize="words" enterkeyhint="next" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Email <small>optional</small>
+      <input name="email" type="email" maxlength="254" inputmode="email" autocapitalize="none" enterkeyhint="next" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Who are you visiting?
+      <input name="host" list="hosts" required maxlength="100" inputmode="text" autocapitalize="words" enterkeyhint="next" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Purpose of your visit
+      <input name="purpose" required maxlength="200" inputmode="text" autocapitalize="sentences" enterkeyhint="done" autocomplete="off">
+    </label>
+    <datalist id="hosts">{{range .Hosts}}<option value="{{.}}">{{end}}</datalist>
+    <fieldset>
+      <legend>Are you a US person?</legend>
+      <p class="hint">A US citizen, a lawful permanent resident, or a person granted asylum or refugee status.</p>
+      <div class="choices">
+        <label class="choice"><input type="radio" name="us_person" value="yes" required> Yes</label>
+        <label class="choice"><input type="radio" name="us_person" value="no"> No</label>
+      </div>
+    </fieldset>
+    <div class="actions">
+      <button type="button" data-reset>Start over</button>
+      <button class="primary">Continue</button>
+    </div>
+  </form>
+</section>
+
+<section id="agreement" aria-labelledby="agreement-title" hidden inert>
+  <h1 id="agreement-title" tabindex="-1">Our confidentiality agreement</h1>
+  <div id="nda" tabindex="0">
+    {{range .Text}}<p>{{.}}</p>
+    {{end}}<span id="nda-end"></span>
+  </div>
+  <p class="who">Agreeing as <strong id="who"></strong></p>
+  <div class="actions">
+    <button type="button" data-go="about">Back</button>
+    <button type="button" class="primary" id="agree" disabled>I agree</button>
+  </div>
+</section>
+
+<section id="expected" aria-labelledby="expected-title" hidden inert>
+  <h1 id="expected-title" tabindex="-1">Tap your name</h1>
+  <input type="search" placeholder="Type your name" aria-label="Find your name" inputmode="text" autocapitalize="words" enterkeyhint="search" autocomplete="off" spellcheck="false" hidden>
+  <div class="names"></div>
+  <p class="lead" hidden>Nobody is expected right now. Please go back and fill in the form.</p>
+  <div class="actions">
+    <button type="button" data-go="about">Back</button>
+  </div>
+</section>
+
+<section id="checkout" aria-labelledby="checkout-title" hidden inert>
+  <h1 id="checkout-title" tabindex="-1">Tap your name to check out</h1>
+  <input type="search" placeholder="Type your name" aria-label="Find your name" inputmode="text" autocapitalize="words" enterkeyhint="search" autocomplete="off" spellcheck="false" hidden>
+  <div class="names"></div>
+  <p class="lead" hidden>Nobody is checked in right now.</p>
+  <div class="actions">
+    <button type="button" data-reset>Back</button>
+  </div>
+</section>
+
+<section id="done" aria-labelledby="done-title" hidden inert>
+  <h1 id="done-title" tabindex="-1"></h1>
+  <p id="done-text" class="lead"></p>
+  <div class="actions">
+    <button type="button" id="undo" hidden>Undo</button>
+  </div>
+</section>
+
+</main>
+<p id="notice" role="alert" hidden></p>
+<footer>{{.Site}}</footer>
+</body>
+</html>

@@ -1,0 +1,769 @@
+package admin
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/auth"
+	"github.com/agentoranger/visitor-kiosk/internal/backup"
+	"github.com/agentoranger/visitor-kiosk/internal/media"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+// The password every local account of these tests has chosen.
+const chosen = "correct horse battery"
+
+var passwords = auth.Passwords{Rounds: 1000}
+
+// local makes a local account that has chosen its password, and assigns a
+// Host its sites.
+func (f *fixture) local(signIn, role string, sites ...string) store.User {
+	f.t.Helper()
+	ctx := f.t.Context()
+	hash, err := passwords.Hash(chosen)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	user, err := f.store.CreateLocalUser(ctx, signIn, "The "+signIn, role, hash, f.now)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.store.SetUserPassword(ctx, user.ID, hash, false, ""); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.store.SetUserSites(ctx, user.ID, sites); err != nil {
+		f.t.Fatal(err)
+	}
+	if user, err = f.store.User(ctx, user.ID); err != nil {
+		f.t.Fatal(err)
+	}
+	return user
+}
+
+// from gives a request the address Caddy would say it came from.
+func from(address string) func(*http.Request) {
+	return func(r *http.Request) { r.Header.Set("X-Forwarded-For", address) }
+}
+
+// post sends the sign-in form, each time from an address of its own, so
+// that only a test of the limit meets the limit.
+func (f *fixture) post(name, password, code string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	f.addresses++
+	form := url.Values{"name": {name}, "password": {password}, "code": {code}}
+	return f.request("POST", "/admin/login", nil, form, from(fmt.Sprintf("198.51.100.%d", f.addresses)))
+}
+
+// as signs a local account in and returns its session's cookies.
+func (f *fixture) as(name string) map[string]string {
+	f.t.Helper()
+	w := f.post(name, chosen, "")
+	session := cookie(w, "__Host-admin")
+	if w.Code != http.StatusSeeOther || session == nil {
+		f.t.Fatalf("sign-in of %s: %d %s", name, w.Code, w.Body)
+	}
+	return map[string]string{"__Host-admin": session.Value}
+}
+
+func TestEveryRouteNamesWhoItAnswers(t *testing.T) {
+	f := setup(t)
+	var listed, served []string
+	for _, route := range adminRoutes {
+		listed = append(listed, fmt.Sprintf("%s %s %d", route.method, route.pattern, route.needs))
+	}
+	for _, route := range f.admin.routes() {
+		served = append(served, fmt.Sprintf("%s %d", route.pattern, route.needs))
+		if (route.needs == anyone) != (route.open != nil) || (route.needs == anyone) == (route.run != nil) {
+			t.Errorf("%s: a route for anyone has the open handler, every other the one that takes a user", route.pattern)
+		}
+	}
+	slices.Sort(listed)
+	slices.Sort(served)
+	if !slices.Equal(listed, served) {
+		t.Errorf("the handler serves\n%s\nand the role table lists\n%s", strings.Join(served, "\n"), strings.Join(listed, "\n"))
+	}
+}
+
+func TestEveryRouteAnswersOnlyItsRole(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+	f.local("boss", store.RoleAdministrator)
+	f.local("here", store.RoleHost, "NYC")
+	f.local("there", store.RoleHost, "STL")
+	gone := f.local("gone", store.RoleHost, "NYC")
+	hash, _ := passwords.Hash(chosen)
+	held, err := f.store.CreateLocalUser(ctx, "held", "The held", store.RoleAdministrator, hash, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := map[string]map[string]string{}
+	for _, name := range []string{"boss", "here", "there", "gone", "held"} {
+		sessions[name] = f.as(name)
+	}
+	if err := f.store.SetUserDisabled(ctx, gone.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.store.Users(ctx)
+
+	walk := func(who string, expect func(needs int, w *httptest.ResponseRecorder) bool) {
+		t.Helper()
+		for _, route := range adminRoutes {
+			if route.needs == anyone {
+				continue
+			}
+			form := routeForm()
+			if route.method == "GET" {
+				form = nil
+			}
+			if w := f.request(route.method, route.path, sessions[who], form); !expect(route.needs, w) {
+				t.Errorf("%s, %s %s: %d to %q", who, route.method, route.path, w.Code, w.Header().Get("Location"))
+			}
+		}
+	}
+	away := func(w *httptest.ResponseRecorder, to string) bool {
+		return w.Code == http.StatusSeeOther && w.Header().Get("Location") == to && w.Body.Len() < 100
+	}
+	host := func(needs int, w *httptest.ResponseRecorder) bool {
+		if needs == admin {
+			return w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), "an Administrator&#39;s")
+		}
+		return w.Code != http.StatusForbidden && !away(w, "/admin/login")
+	}
+	walk("here", host)
+	walk("there", host)
+	walk("gone", func(_ int, w *httptest.ResponseRecorder) bool { return away(w, "/admin/login") })
+	// An account that owes a change of its password reaches its own page.
+	walk("held", func(needs int, w *httptest.ResponseRecorder) bool {
+		if needs == self {
+			return w.Code == http.StatusOK || w.Code == http.StatusBadRequest
+		}
+		return away(w, "/admin/account")
+	})
+
+	// Nothing that was refused changed anything.
+	if list, _ := f.store.NDAs(ctx); len(list) != 1 {
+		t.Errorf("%d NDA texts", len(list))
+	}
+	if list, _ := f.store.Kiosks(ctx); len(list) != 1 || !list[0].RevokedAt.IsZero() {
+		t.Errorf("kiosks: %+v", list)
+	}
+	if f.backups.Settings().Schedule != backup.Off || !f.backups.Last().At.IsZero() || f.restarts != 0 {
+		t.Errorf("backups: %+v, %+v, %d restarts", f.backups.Settings(), f.backups.Last(), f.restarts)
+	}
+	if now := f.sources.Settings(); now.RequireFactor || now.LDAP.On {
+		t.Errorf("the sign-in sources changed: %+v", now)
+	}
+	if now := f.settings.Get(); len(now.Sites) != 2 || now.Organization != "" || now.RetentionDays() != 365 || now.Theme != web.DefaultTheme() || now.Welcome != "" || now.Background != "none" || now.Media != (media.Shown{}) {
+		t.Errorf("the settings changed: %+v", now)
+	}
+	if after, _ := f.store.Users(ctx); !reflect.DeepEqual(before, after) {
+		t.Errorf("the users changed:\n%+v\n%+v", before, after)
+	}
+	if !strings.Contains(f.logs.String(), `"refused":"not an Administrator"`) || !strings.Contains(f.logs.String(), `"admin":"The here","user":`) {
+		t.Errorf("the log does not name who was refused: %s", f.logs)
+	}
+
+	// An Administrator is answered by every one of them.
+	walk("boss", func(_ int, w *httptest.ResponseRecorder) bool {
+		return w.Code != http.StatusForbidden && !away(w, "/admin/login") && !away(w, "/admin/account")
+	})
+	if after, _ := f.store.Users(ctx); len(after) != len(before)+1 || held.ID == 0 {
+		t.Errorf("the Administrator's form made no account: %d users", len(after))
+	}
+}
+
+func TestAHostSeesItsSitesAndNoOther(t *testing.T) {
+	f := setup(t)
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+	f.local("here", store.RoleHost, "NYC")
+	f.local("there", store.RoleHost, "STL")
+	f.local("both", store.RoleHost, "NYC", "STL")
+	f.local("nowhere", store.RoleHost)
+	f.alerts.Set(web.ChainBroken, true)
+
+	tests := []struct {
+		name          string
+		sees          bool
+		sites, others []string
+	}{
+		{"here", true, []string{"NYC"}, []string{"STL"}},
+		{"there", false, []string{"STL"}, []string{"NYC"}},
+		{"both", true, []string{"NYC", "STL"}, nil},
+		{"nowhere", false, nil, []string{"NYC", "STL"}},
+	}
+	for _, tt := range tests {
+		session := f.as(tt.name)
+		list := f.request("GET", "/admin/visits", session, nil)
+		if list.Code != http.StatusOK || strings.Contains(list.Body.String(), "Jane Doe") != tt.sees {
+			t.Errorf("%s: the list, %d, names the guest: %v", tt.name, list.Code, !tt.sees)
+		}
+		record := f.request("GET", "/admin/visits/"+id(1), session, nil)
+		if want := map[bool]int{true: http.StatusOK, false: http.StatusNotFound}[tt.sees]; record.Code != want || strings.Contains(record.Body.String(), "Jane Doe") != tt.sees {
+			t.Errorf("%s: the record: %d", tt.name, record.Code)
+		}
+		export := f.request("GET", "/admin/export.csv", session, nil)
+		if export.Code != http.StatusOK || strings.Contains(export.Body.String(), "Jane Doe") != tt.sees {
+			t.Errorf("%s: the export, %d: %s", tt.name, export.Code, export.Body)
+		}
+		// The site filter offers the Host's sites, and takes no other.
+		for _, site := range tt.sites {
+			if !strings.Contains(list.Body.String(), `<option value="`+site+`"`) {
+				t.Errorf("%s: the filter lacks %s", tt.name, site)
+			}
+			if w := f.request("GET", "/admin/visits?site="+site, session, nil); w.Code != http.StatusOK {
+				t.Errorf("%s: a search of %s: %d", tt.name, site, w.Code)
+			}
+		}
+		for _, site := range tt.others {
+			if strings.Contains(list.Body.String(), `<option value="`+site+`"`) {
+				t.Errorf("%s: the filter offers %s", tt.name, site)
+			}
+			for _, target := range []string{"/admin/visits?site=", "/admin/export.csv?site="} {
+				if w := f.request("GET", target+site, session, nil); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "Jane Doe") {
+					t.Errorf("%s: %s%s: %d", tt.name, target, site, w.Code)
+				}
+			}
+		}
+		// A Host's pages show the Host's part: no page of an Administrator's
+		// in the navigation, no alert, no word about the backups.
+		page := list.Body.String()
+		for _, absent := range []string{`href="/admin/nda"`, `href="/admin/users"`, `href="/admin/backup"`, `class="alert"`, `class="notice"`} {
+			if strings.Contains(page, absent) {
+				t.Errorf("%s: the page holds %s", tt.name, absent)
+			}
+		}
+		if !strings.Contains(page, `href="/admin/account"`) || !strings.Contains(page, "The "+tt.name) {
+			t.Errorf("%s: the page does not name the account", tt.name)
+		}
+	}
+}
+
+func TestSignInWithAPassword(t *testing.T) {
+	f := setup(t)
+	user := f.local("boss", store.RoleAdministrator)
+
+	page := f.request("GET", "/admin/login", nil, nil)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `action="/admin/login"`) || !strings.Contains(page.Body.String(), "Sign in with Microsoft") {
+		t.Fatalf("the sign-in page: %d %s", page.Code, page.Body)
+	}
+
+	w := f.post(" Boss ", chosen, "")
+	session := cookie(w, "__Host-admin")
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/" || session == nil ||
+		!session.Secure || !session.HttpOnly || session.SameSite != http.SameSiteLaxMode || session.MaxAge != 8*60*60 {
+		t.Fatalf("the sign-in: %d, %+v", w.Code, session)
+	}
+	if !strings.Contains(f.logs.String(), `"admin":"The boss","user":`) || !strings.Contains(f.logs.String(), `"signed_in":"local"`) {
+		t.Errorf("the log does not name the sign-in: %s", f.logs)
+	}
+	if seen, _ := f.store.User(t.Context(), user.ID); !seen.SeenAt.Equal(f.now) {
+		t.Errorf("the last sign-in: %v", seen.SeenAt)
+	}
+
+	// Whatever is wrong, the answer is one and the same.
+	if err := f.store.SetUserDisabled(t.Context(), f.local("off", store.RoleHost).ID, true); err != nil {
+		t.Fatal(err)
+	}
+	var answers []string
+	for name, try := range map[string][2]string{
+		"wrong password": {"boss", "not the password"},
+		"no password":    {"boss", ""},
+		"no such name":   {"nobody", chosen},
+		"no name":        {"", chosen},
+		"disabled":       {"off", chosen},
+		"entra's user":   {"admin@example.com", chosen},
+	} {
+		w := f.post(try[0], try[1], "")
+		if w.Code != http.StatusUnauthorized || cookie(w, "__Host-admin") != nil || !strings.Contains(w.Body.String(), "The name, the password or the code is not right.") {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		// The page differs by the name it brings back, and by nothing else.
+		answers = append(answers, strings.Replace(w.Body.String(), `value="`+try[0]+`"`, "", 1))
+	}
+	slices.Sort(answers)
+	if len(slices.Compact(answers)) != 1 {
+		t.Error("a refused sign-in says which part was wrong")
+	}
+	for _, why := range []string{"wrong password", "no such account", "the account is disabled"} {
+		if !strings.Contains(f.logs.String(), `"refused":"`+why+`"`) {
+			t.Errorf("the log does not say %q", why)
+		}
+	}
+	if strings.Contains(f.logs.String(), chosen) || strings.Contains(f.logs.String(), "not the password") {
+		t.Error("the log holds a password")
+	}
+}
+
+func TestSignInsAreLimitedPerNameAndPerAddress(t *testing.T) {
+	f := setup(t)
+	f.local("boss", store.RoleAdministrator)
+	try := func(name, password, address string) int {
+		return f.request("POST", "/admin/login", nil, url.Values{"name": {name}, "password": {password}}, from(address)).Code
+	}
+	// Five tries at one name, from five addresses, and the sixth is refused
+	// with the right password too.
+	for i := range 5 {
+		if code := try("boss", "a wrong password", fmt.Sprintf("203.0.113.%d", i)); code != http.StatusUnauthorized {
+			t.Fatalf("try %d: %d", i, code)
+		}
+	}
+	if code := try("boss", chosen, "203.0.113.99"); code != http.StatusTooManyRequests {
+		t.Errorf("the sixth try at a name: %d", code)
+	}
+	// Twenty names from one address, and the next name is refused.
+	for i := range 20 {
+		if code := try(fmt.Sprintf("name%d", i), "a wrong password", "192.0.2.7"); code != http.StatusUnauthorized {
+			t.Fatalf("name %d: %d", i, code)
+		}
+	}
+	if code := try("another", chosen, "192.0.2.7"); code != http.StatusTooManyRequests {
+		t.Errorf("the twenty-first try from an address: %d", code)
+	}
+	if !strings.Contains(f.logs.String(), `"refused":"too many sign-ins"`) {
+		t.Errorf("the log: %s", f.logs)
+	}
+	// Ten minutes later the name signs in.
+	f.now = f.now.Add(10 * time.Minute)
+	if code := try("boss", chosen, "203.0.113.99"); code != http.StatusSeeOther {
+		t.Errorf("after the wait: %d", code)
+	}
+}
+
+func TestAGivenPasswordOpensOnlyTheAccountPage(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	// The first account, as a fresh install has it.
+	hash, _ := passwords.Hash(auth.DefaultPassword)
+	if made, err := f.store.EnsureFirstUser(ctx, auth.DefaultUser, hash, f.now); err != nil || !made {
+		t.Fatal(made, err)
+	}
+	f.alerts.Set(web.DefaultPassword, true)
+
+	w := f.post("admin", "password", "")
+	if w.Code != http.StatusSeeOther || cookie(w, "__Host-admin") == nil {
+		t.Fatalf("the first sign-in: %d %s", w.Code, w.Body)
+	}
+	session := map[string]string{"__Host-admin": cookie(w, "__Host-admin").Value}
+	if page := f.request("GET", "/admin/visits", session, nil); page.Code != http.StatusSeeOther || page.Header().Get("Location") != "/admin/account" {
+		t.Fatalf("the first page: %d to %q", page.Code, page.Header().Get("Location"))
+	}
+	page := f.request("GET", "/admin/account", session, nil).Body.String()
+	if !strings.Contains(page, "Choose your own to go on") || strings.Contains(page, "<nav") || strings.Contains(page, `class="qr"`) || strings.Contains(page, `class="alert"`) {
+		t.Errorf("the page of a held account: %s", page)
+	}
+
+	change := func(current, password, again string) (int, string) {
+		t.Helper()
+		w := f.request("POST", "/admin/account", session, url.Values{"action": {"password"}, "current": {current}, "new": {password}, "again": {again}})
+		return w.Code, w.Body.String()
+	}
+	refusals := map[string][3]string{
+		"The current password is not right":                 {"not it", chosen, chosen},
+		"The new password and its repeat are not the same":  {"password", chosen, chosen + "!"},
+		"The password needs at least 12 characters":         {"password", "short", "short"},
+		"The password may have 128 characters at most":      {"password", strings.Repeat("x", 129), strings.Repeat("x", 129)},
+		"The password is not valid text":                    {"password", "twelve chars \xff\xfe", "twelve chars \xff\xfe"},
+		"That cannot be done for this account":              {"", "", ""},
+		"The form is out of date. Use the key shown now":    {"", "", ""},
+		"That code does not belong to this key. Enter the ": {"", "", ""},
+	}
+	for want, try := range refusals {
+		var code int
+		var body string
+		switch {
+		case strings.HasPrefix(want, "That cannot"):
+			w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-off"}, "code": {"123456"}})
+			code, body = w.Code, w.Body.String()
+		case strings.HasPrefix(want, "The form is out of date"):
+			w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-on"}, "key": {"not a key"}, "code": {"123456"}})
+			code, body = w.Code, w.Body.String()
+		case strings.HasPrefix(want, "That code does not"):
+			w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-on"}, "key": {auth.KeyText(auth.NewKey())}, "code": {"abc"}})
+			code, body = w.Code, w.Body.String()
+		default:
+			code, body = change(try[0], try[1], try[2])
+		}
+		if code != http.StatusBadRequest || !strings.Contains(body, want) {
+			t.Errorf("%q: %d %s", want, code, body)
+		}
+	}
+	if still, _ := f.store.UserBySubject(ctx, store.SourceLocal, "admin"); !still.MustChange || !passwords.Check(still.Password, "password") || still.TOTPKey != nil {
+		t.Fatalf("a refused change changed the account: %+v", still)
+	}
+
+	// A second session of the account, which the change of password ends.
+	other := f.post("admin", "password", "")
+	code, body := change("password", chosen, chosen)
+	if code != http.StatusOK || !strings.Contains(body, "The password is changed") || !strings.Contains(body, "<nav") || !strings.Contains(body, `class="qr"`) {
+		t.Fatalf("the change: %d %s", code, body)
+	}
+	if len(f.alerts.List()) != 0 {
+		t.Errorf("alerts after the change: %v", f.alerts.List())
+	}
+	if w := f.request("GET", "/admin/visits", session, nil); w.Code != http.StatusOK {
+		t.Errorf("the session that changed the password: %d", w.Code)
+	}
+	if w := f.request("GET", "/admin/account", map[string]string{"__Host-admin": cookie(other, "__Host-admin").Value}, nil); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/login" {
+		t.Errorf("the account's other session: %d", w.Code)
+	}
+	if w := f.post("admin", "password", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("the default password after the change: %d", w.Code)
+	}
+	if code, body := change(chosen, chosen, chosen); code != http.StatusBadRequest || !strings.Contains(body, "That is the password the account has") {
+		t.Errorf("the same password again: %d", code)
+	}
+	if strings.Contains(f.logs.String(), chosen) {
+		t.Error("the log holds a password")
+	}
+}
+
+var (
+	keyOnPage = regexp.MustCompile(`<code class="key">([A-Z2-7]+)</code>`)
+	qrOnPage  = regexp.MustCompile(`<svg class="qr" viewBox="0 0 (\d+) (\d+)"[^>]*><rect width="\d+" height="\d+"/><path d="((?:M\d+ \d+h1v1h-1z)+)"/></svg>`)
+)
+
+func TestTheSecondFactor(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	user := f.local("boss", store.RoleAdministrator)
+	session := f.as("boss")
+
+	// The page offers a key as a QR code and as text, and a new one each
+	// time until one is taken.
+	page := f.request("GET", "/admin/account", session, nil).Body.String()
+	shown, drawn := keyOnPage.FindStringSubmatch(page), qrOnPage.FindStringSubmatch(page)
+	if shown == nil || drawn == nil || drawn[1] != drawn[2] {
+		t.Fatalf("the page shows no key or no code: %s", page)
+	}
+	key, err := auth.ParseKey(shown[1])
+	if err != nil || len(key) != 20 {
+		t.Fatalf("the key %q: %v", shown[1], err)
+	}
+	if again := keyOnPage.FindStringSubmatch(f.request("GET", "/admin/account", session, nil).Body.String()); again == nil || again[1] == shown[1] {
+		t.Error("the page offered the same key twice")
+	}
+	if stored, _ := f.store.User(ctx, user.ID); stored.TOTPKey != nil {
+		t.Error("a key that was only shown is stored")
+	}
+
+	factor := func(action, key, code string) (int, string) {
+		t.Helper()
+		w := f.request("POST", "/admin/account", session, url.Values{"action": {action}, "key": {key}, "code": {code}})
+		return w.Code, w.Body.String()
+	}
+	// A wrong code keeps the key on the page, for another try with it.
+	if code, body := factor("factor-on", shown[1], "000000"); code != http.StatusBadRequest || !strings.Contains(body, shown[1]) || auth.Code(key, f.now) == "000000" {
+		t.Fatalf("a wrong code: %d %s", code, body)
+	}
+	if code, body := factor("factor-on", shown[1], auth.Code(key, f.now)); code != http.StatusOK || !strings.Contains(body, "The second factor is on") || keyOnPage.MatchString(body) {
+		t.Fatalf("turning it on: %d %s", code, body)
+	}
+	if stored, _ := f.store.User(ctx, user.ID); string(stored.TOTPKey) != string(key) {
+		t.Fatalf("the stored key: %x", stored.TOTPKey)
+	}
+	if strings.Contains(f.logs.String(), shown[1]) {
+		t.Error("the log holds the key")
+	}
+
+	// The sign-in asks for the code from now on, and takes each code once.
+	signIn := func(code string) int {
+		return f.post("boss", chosen, code).Code
+	}
+	if got := signIn(""); got != http.StatusUnauthorized {
+		t.Errorf("without a code: %d", got)
+	}
+	// The code that turned the factor on is used up.
+	if got := signIn(auth.Code(key, f.now)); got != http.StatusUnauthorized {
+		t.Errorf("the code of the enrollment, again: %d", got)
+	}
+	// Ten minutes on each time, so that the limit on sign-ins stays out of it.
+	f.now = f.now.Add(10 * time.Minute)
+	for name, tt := range map[string]struct {
+		code string
+		want int
+	}{
+		"a wrong code":            {"123456", http.StatusUnauthorized},
+		"two steps early":         {auth.Code(key, f.now.Add(60*time.Second)), http.StatusUnauthorized},
+		"two steps late":          {auth.Code(key, f.now.Add(-60*time.Second)), http.StatusUnauthorized},
+		"not digits":              {"12345a", http.StatusUnauthorized},
+		"with the right password": {"", http.StatusUnauthorized},
+	} {
+		if got := signIn(tt.code); got != tt.want {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+	f.now = f.now.Add(10 * time.Minute)
+	now := auth.Code(key, f.now)
+	if got := signIn(now[:3] + " " + now[3:]); got != http.StatusSeeOther {
+		t.Fatalf("the code of now, as an app shows it: %d", got)
+	}
+	if got := signIn(now); got != http.StatusUnauthorized {
+		t.Errorf("the same code a second time: %d", got)
+	}
+	// The clocks may differ by a step either way.
+	f.now = f.now.Add(10 * time.Minute)
+	if got := signIn(auth.Code(key, f.now.Add(30*time.Second))); got != http.StatusSeeOther {
+		t.Errorf("a step early: %d", got)
+	}
+	f.now = f.now.Add(10 * time.Minute)
+	if got := signIn(auth.Code(key, f.now.Add(-30*time.Second))); got != http.StatusSeeOther {
+		t.Errorf("a step late: %d", got)
+	}
+	if !strings.Contains(f.logs.String(), `"refused":"wrong code"`) {
+		t.Errorf("the log: %s", f.logs)
+	}
+
+	// Off again takes a code, and one that no sign-in used.
+	f.now = f.now.Add(10 * time.Minute)
+	session = map[string]string{"__Host-admin": cookie(f.post("boss", chosen, auth.Code(key, f.now)), "__Host-admin").Value}
+	if code, _ := factor("factor-off", "", auth.Code(key, f.now)); code != http.StatusBadRequest {
+		t.Errorf("off with the code of the sign-in: %d", code)
+	}
+	f.now = f.now.Add(time.Minute)
+	if code, body := factor("factor-off", "", "000000"); code != http.StatusBadRequest || !strings.Contains(body, "That code is not right") {
+		t.Errorf("off with a wrong code: %d", code)
+	}
+	if code, body := factor("factor-off", "", auth.Code(key, f.now)); code != http.StatusOK || !strings.Contains(body, "The second factor is off") || !keyOnPage.MatchString(body) {
+		t.Errorf("off: %d %s", code, body)
+	}
+	if got := signIn(""); got != http.StatusSeeOther {
+		t.Errorf("a sign-in after the factor was turned off: %d", got)
+	}
+}
+
+func TestTheUsersPage(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	boss := f.local("boss", store.RoleAdministrator)
+	session := f.as("boss")
+	entra, err := f.store.SeeSourceUser(ctx, store.SourceOIDC, "subject-9", "pat@example.com", store.RoleAdministrator, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	create := func(form url.Values) (int, string) {
+		t.Helper()
+		w := f.request("POST", "/admin/users", session, form)
+		return w.Code, w.Body.String()
+	}
+	good := func() url.Values {
+		return url.Values{"signin": {"Jo.Host"}, "name": {"Jo <b>Host</b>"}, "role": {"host"}, "password": {"a first password"}}
+	}
+	for want, edit := range map[string]func(url.Values){
+		"The sign-in name takes":                    func(v url.Values) { v.Set("signin", "jo host") },
+		"The name needs 1 to 100":                   func(v url.Values) { v.Set("name", " ") },
+		"Choose a role":                             func(v url.Values) { v.Set("role", "owner") },
+		"The password needs at least 12 characters": func(v url.Values) { v.Set("password", "short") },
+		"That is the default password":              func(v url.Values) { v.Set("password", "password") },
+		"There is a local account with that":        func(v url.Values) { v.Set("signin", "BOSS") },
+	} {
+		form := good()
+		edit(form)
+		code, body := create(form)
+		if strings.HasPrefix(want, "That is the default") {
+			// Too short before it is the default.
+			want = "The password needs at least"
+		}
+		if code != http.StatusBadRequest || !strings.Contains(body, want) {
+			t.Errorf("%q: %d %s", want, code, body)
+		}
+	}
+	if list, _ := f.store.Users(ctx); len(list) != 2 {
+		t.Fatalf("%d users after the refusals", len(list))
+	}
+
+	code, body := create(good())
+	if code != http.StatusOK || !strings.Contains(body, "The account jo.host is made") || !strings.Contains(body, "Jo &lt;b&gt;Host&lt;/b&gt;") || strings.Contains(body, "<b>Host") {
+		t.Fatalf("the new account: %d %s", code, body)
+	}
+	for _, want := range []string{"password not yet chosen", "Entra ID", "pat@example.com", "Local account", "(jo.host)", `<span class="note">you</span>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	jo, err := f.store.UserBySubject(ctx, store.SourceLocal, "jo.host")
+	if err != nil || jo.Role != store.RoleHost || !jo.MustChange || !passwords.Check(jo.Password, "a first password") {
+		t.Fatalf("the account: %+v, %v", jo, err)
+	}
+	// A given password of a Host raises no alert: that is an Administrator's.
+	if len(f.alerts.List()) != 0 {
+		t.Errorf("alerts: %v", f.alerts.List())
+	}
+
+	change := func(id int64, form url.Values) (int, string) {
+		t.Helper()
+		w := f.request("POST", fmt.Sprintf("/admin/users/%d", id), session, form)
+		return w.Code, w.Body.String()
+	}
+	if code, body := change(jo.ID, url.Values{"action": {"sites"}, "site": {"STL", "XYZ"}}); code != http.StatusOK || !strings.Contains(body, "The sites of Jo") {
+		t.Errorf("sites: %d %s", code, body)
+	}
+	if jo, _ = f.store.User(ctx, jo.ID); !slices.Equal(jo.Sites, []string{"STL"}) {
+		t.Errorf("the sites: %v", jo.Sites)
+	}
+	// Jo signs in, chooses a password and turns a second factor on.
+	joSession := map[string]string{"__Host-admin": cookie(f.post("jo.host", "a first password", ""), "__Host-admin").Value}
+	if w := f.request("POST", "/admin/account", joSession, url.Values{"action": {"password"}, "current": {"a first password"}, "new": {chosen}, "again": {chosen}}); w.Code != http.StatusOK {
+		t.Fatalf("Jo's password: %d %s", w.Code, w.Body)
+	}
+	key := auth.NewKey()
+	if w := f.request("POST", "/admin/account", joSession, url.Values{"action": {"factor-on"}, "key": {auth.KeyText(key)}, "code": {auth.Code(key, f.now)}}); w.Code != http.StatusOK {
+		t.Fatalf("Jo's second factor: %d %s", w.Code, w.Body)
+	}
+
+	// The phone is lost: an Administrator turns the factor off and gives a
+	// password, which signs Jo out everywhere.
+	if code, body := change(jo.ID, url.Values{"action": {"factor-off"}}); code != http.StatusOK || !strings.Contains(body, "The second factor of Jo") {
+		t.Errorf("factor off: %d", code)
+	}
+	if code, body := change(jo.ID, url.Values{"action": {"password"}, "password": {"short"}}); code != http.StatusBadRequest || !strings.Contains(body, "at least 12") {
+		t.Errorf("a short password: %d", code)
+	}
+	if code, body := change(jo.ID, url.Values{"action": {"password"}, "password": {"a second password"}}); code != http.StatusOK || !strings.Contains(body, "The next sign-in has to choose a new one") {
+		t.Errorf("a given password: %d %s", code, body)
+	}
+	if w := f.request("GET", "/admin/visits", joSession, nil); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/login" {
+		t.Errorf("Jo's session after the password was set: %d", w.Code)
+	}
+	if w := f.request("GET", "/admin/users", session, nil); w.Code != http.StatusOK {
+		t.Errorf("the Administrator's own session: %d", w.Code)
+	}
+	if jo, _ = f.store.User(ctx, jo.ID); jo.TOTPKey != nil || !jo.MustChange || !passwords.Check(jo.Password, "a second password") {
+		t.Errorf("Jo after the reset: %+v", jo)
+	}
+
+	// Role, disabled and enabled.
+	if code, _ := change(jo.ID, url.Values{"action": {"role"}, "role": {"administrator"}}); code != http.StatusOK {
+		t.Errorf("a promotion: %d", code)
+	}
+	if list := f.alerts.List(); !slices.Equal(list, []string{web.DefaultPassword}) {
+		t.Errorf("an Administrator with a given password raises the alert: %v", list)
+	}
+	if code, _ := change(jo.ID, url.Values{"action": {"role"}, "role": {"host"}}); code != http.StatusOK || len(f.alerts.List()) != 0 {
+		t.Errorf("a demotion: %d, alerts %v", code, f.alerts.List())
+	}
+	if code, body := change(jo.ID, url.Values{"action": {"disable"}}); code != http.StatusOK || !strings.Contains(body, "<strong>Disabled</strong>") {
+		t.Errorf("disable: %d", code)
+	}
+	if w := f.post("jo.host", "a second password", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("a disabled account signs in: %d", w.Code)
+	}
+	if code, _ := change(jo.ID, url.Values{"action": {"enable"}}); code != http.StatusOK {
+		t.Errorf("enable: %d", code)
+	}
+
+	// What the page refuses.
+	for want, try := range map[string]struct {
+		id   int64
+		form url.Values
+	}{
+		"That is your own account":             {boss.ID, url.Values{"action": {"disable"}}},
+		"that is the last local Administrator": {boss.ID, url.Values{"action": {"role"}, "role": {"host"}}},
+		"The role of that account is given":    {entra.ID, url.Values{"action": {"role"}, "role": {"host"}}},
+		"The password of that account is kept": {entra.ID, url.Values{"action": {"password"}, "password": {"a third password"}}},
+		"Choose a role":                        {jo.ID, url.Values{"action": {"role"}, "role": {"owner"}}},
+		"That cannot be done":                  {jo.ID, url.Values{"action": {"delete"}}},
+	} {
+		if code, body := change(try.id, try.form); code != http.StatusBadRequest || !strings.Contains(body, want) {
+			t.Errorf("%q: %d %s", want, code, body)
+		}
+	}
+	for _, target := range []string{"/admin/users/999", "/admin/users/jo"} {
+		if w := f.request("POST", target, session, url.Values{"action": {"disable"}}); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", target, w.Code)
+		}
+	}
+	// A user of Entra ID that is disabled here is refused at its next sign-in.
+	if code, _ := change(entra.ID, url.Values{"action": {"disable"}}); code != http.StatusOK {
+		t.Errorf("disabling a user of Entra ID: %d", code)
+	}
+	if still, _ := f.store.User(ctx, boss.ID); still.Disabled || !still.Administrator() {
+		t.Errorf("the Administrator after the refusals: %+v", still)
+	}
+	for _, logged := range []string{`"made_user":`, `"change":"disable"`, `"changed_user":`} {
+		if !strings.Contains(f.logs.String(), logged) {
+			t.Errorf("the log lacks %s", logged)
+		}
+	}
+	for _, secret := range []string{"a first password", "a second password", chosen} {
+		if strings.Contains(f.logs.String(), secret) {
+			t.Errorf("the log holds %q", secret)
+		}
+	}
+}
+
+func TestAUserOfEntraIDIsKeptAndCanBeDisabled(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.local("boss", store.RoleAdministrator)
+	session := f.signIn()
+	user, err := f.store.UserBySubject(ctx, store.SourceOIDC, "stand-in-admin@example.com")
+	if err != nil || user.Name != "admin@example.com" || !user.Administrator() || user.Password != "" || user.MustChange {
+		t.Fatalf("the user of the first sign-in: %+v, %v", user, err)
+	}
+	// The account page says where the password is kept, and offers no form.
+	page := f.request("GET", "/admin/account", session, nil).Body.String()
+	if !strings.Contains(page, "You sign in through Microsoft") || strings.Contains(page, "<form method=\"post\" action=\"/admin/account\"") {
+		t.Errorf("the account page of a user of Entra ID: %s", page)
+	}
+	if w := f.request("POST", "/admin/account", session, url.Values{"action": {"password"}, "current": {""}, "new": {chosen}, "again": {chosen}}); w.Code != http.StatusBadRequest {
+		t.Errorf("a password for a user of Entra ID: %d", w.Code)
+	}
+
+	// The second sign-in is the same user; disabled, it is refused.
+	f.signIn()
+	if list, _ := f.store.Users(ctx); len(list) != 2 {
+		t.Fatalf("%d users after two sign-ins", len(list))
+	}
+	if err := f.store.SetUserDisabled(ctx, user.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.request("GET", "/admin/visits", session, nil); w.Code != http.StatusSeeOther {
+		t.Errorf("the session of a disabled user: %d", w.Code)
+	}
+	query, login := f.begin()
+	w := f.request("GET", "/admin/callback?"+query.Encode(), map[string]string{"__Host-login": login}, nil)
+	if w.Code != http.StatusForbidden || cookie(w, "__Host-admin") != nil || !strings.Contains(f.logs.String(), `"refused":"the account is disabled"`) {
+		t.Errorf("the sign-in of a disabled user: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestWhatAStrangerSendsDoesNotGrowTheCountOrUseUpAnAccountsTries(t *testing.T) {
+	f := setup(t)
+	f.local("boss", store.RoleAdministrator)
+	try := func(name, password, address string) int {
+		return f.request("POST", "/admin/login", nil, url.Values{"name": {name}, "password": {password}}, from(address)).Code
+	}
+	// A name longer than any account's is one name, whatever it holds.
+	for i := range 5 {
+		if code := try(strings.Repeat("a", 255+i), "a wrong password", fmt.Sprintf("203.0.113.%d", i)); code != http.StatusUnauthorized {
+			t.Fatalf("long name %d: %d", i, code)
+		}
+	}
+	if code := try(strings.Repeat("b", 300), "a wrong password", "203.0.113.99"); code != http.StatusTooManyRequests {
+		t.Errorf("the sixth name that no account has: %d", code)
+	}
+	// An address that is refused already counts against no name.
+	for i := range 20 {
+		try(fmt.Sprintf("name%d", i), "a wrong password", "192.0.2.7")
+	}
+	for range 6 {
+		if code := try("boss", "a wrong password", "192.0.2.7"); code != http.StatusTooManyRequests {
+			t.Fatalf("a refused address: %d", code)
+		}
+	}
+	if code := try("boss", chosen, "198.51.100.1"); code == http.StatusTooManyRequests {
+		t.Error("a refused address used up an account's tries")
+	}
+}

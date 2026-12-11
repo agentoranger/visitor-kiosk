@@ -1,0 +1,24 @@
+# The service's log holds every admin action and the daily head of the
+# chain, so two years of it are kept. The supervisor holds the file open,
+# which is why it is copied and emptied instead of moved.
+/var/log/visitor/visitor.log {
+	weekly
+	rotate 104
+	compress
+	delaycompress
+	copytruncate
+	missingok
+	notifempty
+}
+
+# The update run's own log. A run opens it and then waits up to half an hour
+# before its first line, so the file that was just set aside stays as it is
+# for one more round: what such a run writes lands in it and is kept.
+/var/log/visitor-update.log {
+	monthly
+	rotate 12
+	compress
+	delaycompress
+	missingok
+	notifempty
+}

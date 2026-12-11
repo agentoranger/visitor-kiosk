@@ -1,0 +1,444 @@
+// Package admin serves the staff pages under /admin: the sign-in, the
+// search and the record view, the export, the expected guests, and for an
+// Administrator the NDA text, the tablets, Verify, the backups, the users
+// and the sign-in sources.
+//
+// Every page is a server-rendered form or table that works with JavaScript
+// turned off. Every route names the role it needs, and the request log
+// names the user on every line, which is the log of staff actions.
+package admin
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/auth"
+	"github.com/agentoranger/visitor-kiosk/internal/backup"
+	"github.com/agentoranger/visitor-kiosk/internal/settings"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/system"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+// Store is the part of the record the staff routes may use.
+type Store interface {
+	CreateSession(ctx context.Context, user store.User, now time.Time) (string, error)
+	Session(ctx context.Context, id string, now time.Time) (store.User, error)
+	DeleteSession(ctx context.Context, id string) error
+
+	User(ctx context.Context, id int64) (store.User, error)
+	UserBySubject(ctx context.Context, source, subject string) (store.User, error)
+	Users(ctx context.Context) ([]store.User, error)
+	CreateLocalUser(ctx context.Context, subject, name, role, password string, now time.Time) (store.User, error)
+	SeeSourceUser(ctx context.Context, source, subject, name, role string, now time.Time) (store.User, error)
+	SetUserRole(ctx context.Context, id int64, role string) error
+	SetUserDisabled(ctx context.Context, id int64, disabled bool) error
+	SetUserPassword(ctx context.Context, id int64, password string, given bool, keepSession string) error
+	SetUserTOTP(ctx context.Context, id int64, key []byte, step int64) error
+	UseTOTPStep(ctx context.Context, id, step int64) (bool, error)
+	SetUserSites(ctx context.Context, id int64, sites []string) error
+	GivenPasswords(ctx context.Context) (bool, error)
+	KnowSourceUsers(ctx context.Context, source, role string, people map[string]string, now time.Time) error
+	SetDirectoryPeople(ctx context.Context, site string, names []string) error
+
+	Visits(ctx context.Context, f store.Filter) ([]store.Visit, error)
+	Record(ctx context.Context, id string) (store.Record, error)
+	StaffCheckOut(ctx context.Context, id string, now time.Time) error
+
+	Expect(ctx context.Context, e store.Expected, now time.Time) (store.Expected, error)
+	ExpectedGuests(ctx context.Context, sites []string) ([]store.Expected, error)
+	ExpectedGuest(ctx context.Context, id string) (store.Expected, error)
+	RemoveExpected(ctx context.Context, id string) error
+
+	CurrentNDA(ctx context.Context) (store.NDA, error)
+	NDAs(ctx context.Context) ([]store.NDA, error)
+	PublishNDA(ctx context.Context, body, by string, now time.Time) (store.NDA, error)
+
+	Kiosks(ctx context.Context) ([]store.Kiosk, error)
+	CreateKiosk(ctx context.Context, site, label string, now time.Time) (store.Kiosk, string, error)
+	RevokeKiosk(ctx context.Context, id int64, now time.Time) error
+
+	Head(ctx context.Context) (store.Head, error)
+	Verify(ctx context.Context, recorded *store.Head) (store.Report, error)
+
+	StageRestore(ctx context.Context, upload io.Reader, by string, now time.Time) error
+	StageReset(ctx context.Context, by string, now time.Time) error
+
+	Database(ctx context.Context) (store.Facts, error)
+	Tuning() (open, next store.Tuning)
+	SaveTuning(tuning store.Tuning) error
+	Maintain(ctx context.Context, action string) (string, error)
+}
+
+// Site is one building, as the settings hold it.
+type Site = settings.Site
+
+// Options is what the staff routes are made of.
+type Options struct {
+	Store Store
+	// Sources are the sign-in sources an Administrator sets up.
+	Sources *auth.Sources
+	// Passwords hashes and checks the local accounts' passwords.
+	Passwords auth.Passwords
+	// Settings are what an Administrator set on the staff pages: the sites,
+	// the organization's name, the public address, the retention period
+	// and the look.
+	Settings *settings.Live
+	// System is what is asked of root's own run: the web server's choices,
+	// its certificate and the update schedule.
+	System *system.Desk
+	// Backup is the backups of the data directory.
+	Backup *backup.Service
+	// Restart shuts the service down gracefully, for its supervisor to start
+	// it again: a staged restore or reset is put in place at startup.
+	Restart func()
+	// Alerts is the set the banner on every page shows.
+	Alerts *web.Alerts
+	// Now is the clock.
+	Now func() time.Time
+	// Version is the build's version, under which the static files are.
+	Version string
+	// Templates holds the admin_*.html files.
+	Templates fs.FS
+	// Icon draws an icon of the library into a page.
+	Icon func(name string) (template.HTML, error)
+}
+
+// Handler holds the staff routes.
+type Handler struct {
+	store     Store
+	backup    *backup.Service
+	system    *system.Desk
+	restart   func()
+	sources   *auth.Sources
+	passwords auth.Passwords
+	// byName and byAddress count the sign-ins with a password.
+	byName, byAddress *web.Limiter
+	// byAccount counts what a signed-in account tries that needs its password
+	// or a code again.
+	byAccount       *web.Limiter
+	settings        *settings.Live
+	alerts          *web.Alerts
+	now             func() time.Time
+	version, static string
+	pages           map[string]*template.Template
+}
+
+// The pages, each parsed together with the layout they share.
+var pageNames = []string{"login", "account", "home", "users", "sources", "visits", "record", "expected", "nda", "kiosks", "verify", "backup",
+	"sites", "settings", "appearance", "web", "certificate", "updates", "database", "message"}
+
+// New returns the staff routes.
+func New(o Options) (*Handler, error) {
+	if o.System == nil {
+		return nil, errors.New("admin: nothing to ask root's run with")
+	}
+	if o.Sources == nil {
+		return nil, errors.New("admin: no sign-in sources")
+	}
+	h := &Handler{
+		store:     o.Store,
+		backup:    o.Backup,
+		system:    o.System,
+		restart:   o.Restart,
+		sources:   o.Sources,
+		passwords: o.Passwords,
+		byName:    web.NewLimiter(signInsPerName, signInWindow),
+		byAddress: web.NewLimiter(signInsPerAddress, signInWindow),
+		byAccount: web.NewLimiter(signInsPerAddress, signInWindow),
+		settings:  o.Settings,
+		alerts:    o.Alerts,
+		now:       o.Now,
+		version:   o.Version,
+		static:    "/static/" + o.Version,
+		pages:     map[string]*template.Template{},
+	}
+	for _, name := range pageNames {
+		page, err := template.New("").Funcs(template.FuncMap{"icon": o.Icon}).ParseFS(o.Templates, "admin_layout.html", "admin_"+name+".html")
+		if err != nil {
+			return nil, fmt.Errorf("admin templates: %w", err)
+		}
+		h.pages[name] = page
+	}
+	return h, nil
+}
+
+// Who a route answers.
+const (
+	// anyone: the routes around the sign-in, which need no session.
+	anyone = iota
+	// self: whoever is signed in, also while a change of password is owed.
+	self
+	// staff: a Host or an Administrator. A Host is answered for the sites
+	// assigned to them, which each such route sees to.
+	staff
+	// admin: an Administrator alone.
+	admin
+)
+
+// route is one route and who it answers. open is the handler of a route
+// for anyone, run that of every other.
+type route struct {
+	pattern string
+	needs   int
+	open    http.HandlerFunc
+	run     func(http.ResponseWriter, *http.Request, store.User)
+}
+
+// routes lists every staff route. The role test walks this list.
+func (h *Handler) routes() []route {
+	return []route{
+		{pattern: "GET /admin/login", open: h.loginPage},
+		{pattern: "POST /admin/login", open: h.signIn},
+		{pattern: "GET /admin/login/oidc", open: h.login},
+		{pattern: "GET /admin/callback", open: h.callback},
+		{pattern: "POST /admin/logout", open: h.logout},
+
+		{pattern: "GET /admin/account", needs: self, run: h.account},
+		{pattern: "POST /admin/account", needs: self, run: h.changeAccount},
+
+		{pattern: "GET /admin/{$}", needs: staff, run: h.home},
+		{pattern: "GET /admin/visits", needs: staff, run: h.visits},
+		{pattern: "GET /admin/visits/{id}", needs: staff, run: h.record},
+		{pattern: "POST /admin/visits/{id}/checkout", needs: staff, run: h.checkOut},
+		{pattern: "GET /admin/export.csv", needs: staff, run: h.export},
+		{pattern: "GET /admin/expected", needs: staff, run: h.expected},
+		{pattern: "POST /admin/expected", needs: staff, run: h.expect},
+		{pattern: "POST /admin/expected/{id}/remove", needs: staff, run: h.removeExpected},
+
+		{pattern: "GET /admin/nda", needs: admin, run: h.nda},
+		{pattern: "POST /admin/nda", needs: admin, run: h.publishNDA},
+		{pattern: "GET /admin/kiosks", needs: admin, run: h.kiosks},
+		{pattern: "POST /admin/kiosks", needs: admin, run: h.createKiosk},
+		{pattern: "POST /admin/kiosks/{id}/revoke", needs: admin, run: h.revokeKiosk},
+		{pattern: "GET /admin/verify", needs: admin, run: h.verifyPage},
+		{pattern: "POST /admin/verify", needs: admin, run: h.verify},
+		{pattern: "GET /admin/backup", needs: admin, run: h.backupPage},
+		{pattern: "POST /admin/backup", needs: admin, run: h.saveBackup},
+		{pattern: "POST /admin/backup/run", needs: admin, run: h.runBackup},
+		{pattern: "GET /admin/backup/download", needs: admin, run: h.downloadBackup},
+		{pattern: "POST " + RestorePath, needs: admin, run: h.restore},
+		{pattern: "POST /admin/backup/reset", needs: admin, run: h.reset},
+		{pattern: "GET /admin/users", needs: admin, run: h.users},
+		{pattern: "POST /admin/users", needs: admin, run: h.createUser},
+		{pattern: "POST /admin/users/{id}", needs: admin, run: h.changeUser},
+		{pattern: "GET /admin/sources", needs: admin, run: h.sourcesPage},
+		{pattern: "POST /admin/sources", needs: admin, run: h.saveSources},
+		{pattern: "GET /admin/sites", needs: admin, run: h.sitesPage},
+		{pattern: "POST /admin/sites", needs: admin, run: h.saveSite},
+		{pattern: "POST /admin/sites/{code}/remove", needs: admin, run: h.removeSite},
+		{pattern: "GET /admin/settings", needs: admin, run: h.settingsPage},
+		{pattern: "POST /admin/settings", needs: admin, run: h.saveSettings},
+		{pattern: "GET /admin/appearance", needs: admin, run: h.appearancePage},
+		{pattern: "POST /admin/appearance", needs: admin, run: h.saveAppearance},
+		{pattern: "POST /admin/appearance/welcome", needs: admin, run: h.saveWelcome},
+		{pattern: "POST " + BackgroundPath, needs: admin, run: h.saveBackground},
+		{pattern: "POST " + MediaPath, needs: admin, run: h.uploadMedia},
+		{pattern: "POST /admin/appearance/media/remove", needs: admin, run: h.removeMedia},
+		{pattern: "GET /admin/web", needs: admin, run: h.webPage},
+		{pattern: "POST /admin/web", needs: admin, run: h.saveWeb},
+		{pattern: "GET " + CertificatePath, needs: admin, run: h.certificatePage},
+		{pattern: "POST " + CertificatePath, needs: admin, run: h.uploadCertificate},
+		{pattern: "POST /admin/certificate/self", needs: admin, run: h.selfSign},
+		{pattern: "POST /admin/certificate/request", needs: admin, run: h.requestCertificate},
+		{pattern: "GET /admin/certificate/request.csr", needs: admin, run: h.downloadRequest},
+		{pattern: "POST /admin/certificate/request/remove", needs: admin, run: h.dropRequest},
+		{pattern: "GET /admin/updates", needs: admin, run: h.updatesPage},
+		{pattern: "POST /admin/updates", needs: admin, run: h.saveUpdates},
+		{pattern: "POST /admin/updates/run", needs: admin, run: h.updateNow},
+		{pattern: "GET /admin/database", needs: admin, run: h.databasePage},
+		{pattern: "POST /admin/database", needs: admin, run: h.saveDatabase},
+		{pattern: "POST /admin/database/run", needs: admin, run: h.maintainDatabase},
+		{pattern: "POST /admin/database/restart", needs: admin, run: h.restartService},
+	}
+}
+
+// Register adds the staff routes to the mux.
+func (h *Handler) Register(mux *http.ServeMux) {
+	for _, route := range h.routes() {
+		if route.needs == anyone {
+			mux.HandleFunc(route.pattern, route.open)
+		} else {
+			mux.HandleFunc(route.pattern, h.signedIn(route.needs, route.run))
+		}
+	}
+}
+
+// signedIn wraps a route that needs a session. Without one the browser is
+// sent to sign in, whatever it asked for: no staff route answers a
+// stranger. The user is read anew for every request, so what an
+// Administrator changed about them holds from the next one on.
+func (h *Handler) signedIn(needs int, run func(http.ResponseWriter, *http.Request, store.User)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, err := h.store.Session(r.Context(), web.Cookie(r, sessionCookie), h.now())
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+		case err != nil:
+			h.fail(w, r, err)
+		case needs != self && h.owes(user):
+			// A password the account was given, or a second factor that is
+			// required and not set up, opens one page: the account's own.
+			web.Note(r.Context(), slog.String("admin", user.Name), slog.Int64("user", user.ID))
+			http.Redirect(w, r, "/admin/account", http.StatusSeeOther)
+		case needs == admin && !user.Administrator():
+			web.Note(r.Context(), slog.String("admin", user.Name), slog.Int64("user", user.ID), slog.String("refused", "not an Administrator"))
+			h.say(w, r, http.StatusForbidden, user, "Not allowed", message{Text: "That page is an Administrator's.", Link: "/admin/visits", LinkText: "Back to the visits"})
+		case r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") && r.ParseForm() != nil:
+			// A form that is cut short or larger than a form gets would read as
+			// one with every box empty and every switch off, and be saved as that.
+			web.Note(r.Context(), slog.String("admin", user.Name), slog.Int64("user", user.ID), slog.String("refused", "the form did not arrive whole"))
+			h.say(w, r, http.StatusRequestEntityTooLarge, user, "Nothing was changed", message{Text: "The form did not arrive whole, or holds more than a form here takes. Go back, and send less.", Link: "/admin/", LinkText: "Back to the start"})
+		default:
+			web.Note(r.Context(), slog.String("admin", user.Name), slog.Int64("user", user.ID))
+			run(w, r, user)
+		}
+	}
+}
+
+// owes reports whether something keeps an account on its own page: a
+// password it was given and has yet to change, or a second factor that an
+// Administrator requires and the account has yet to set up.
+func (h *Handler) owes(user store.User) bool {
+	return user.MustChange || h.factorOwed(user)
+}
+
+func (h *Handler) factorOwed(user store.User) bool {
+	return h.sources.Settings().RequireFactor && user.SignsInWithAPassword() && len(user.TOTPKey) == 0
+}
+
+// view is what every page is rendered with: what the layout shows, and the
+// page's own data.
+type view struct {
+	Title  string
+	Static string
+	// Styles is where the stylesheet is, under the name of the look.
+	Styles string
+	// Organization is whose installation this is, or what stands in for it.
+	Organization string
+	// Section is the page's place in the navigation.
+	Section string
+	// User is the name of whoever is signed in; empty on the pages around
+	// the sign-in.
+	User string
+	// Administrator shows the pages a Host does not reach, and the alerts.
+	Administrator bool
+	// Account shows the link to the account page, which an account that
+	// signs in with a password has.
+	Account bool
+	// Held is an account that owes a change of its password: it gets no
+	// navigation, since every other page would send it back.
+	Held bool
+	// Alerts are the raised alerts, in an Administrator's words.
+	Alerts []string
+	// Notice is the plain statement that no backup leaves the container,
+	// while that is so.
+	Notice string
+	// Undecided is what an Administrator has yet to set, each with the
+	// page it is set on.
+	Undecided []todo
+	Page      any
+}
+
+// The banner's words for each alert code.
+var alertWords = map[string]string{
+	web.ChainBroken:         "The record failed its check. Run Verify to see what is wrong.",
+	web.UpdateFailed:        "The last update run failed. The Updates page says why.",
+	web.CertificateExpiring: "The certificate expires within 30 days. The Certificate page takes a new one.",
+	web.BackupFailed:        "The last backup failed. The Backups page says why.",
+	web.DefaultPassword:     "An Administrator's account still has the password it was given. It changes at that account's next sign-in.",
+	web.DirectoryFailed:     "The last read of Active Directory failed. Saving the Sign-in page reads it again and says why.",
+}
+
+// render writes a whole page or, when the template fails, none of it.
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, code int, name, title string, user store.User, page any) {
+	now := h.settings.Get()
+	v := view{
+		Title: title, Static: h.static, Styles: "/look/" + now.Look, Organization: now.Headline(), Section: sections[name], Page: page,
+		User: user.Name, Administrator: user.Administrator(), Account: user.SignsInWithAPassword(), Held: h.owes(user),
+	}
+	// The backups and the alerts are an Administrator's to act on.
+	if user.Administrator() && !h.owes(user) {
+		v.Notice = h.backup.Notice()
+		v.Undecided = undecided(now)
+		for _, alert := range h.alerts.List() {
+			v.Alerts = append(v.Alerts, alertWords[alert])
+		}
+	}
+	var out bytes.Buffer
+	if err := h.pages[name].ExecuteTemplate(&out, "layout", v); err != nil {
+		web.Note(r.Context(), slog.String("error", err.Error()))
+		http.Error(w, "The page could not be shown.", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	// The writer's own error is the client's connection, which is gone.
+	_, _ = out.WriteTo(w)
+}
+
+// message is the page for everything that is one statement: signed out, not
+// allowed, not found, something failed.
+type message struct {
+	Text string
+	// Link and LinkText offer the one thing to do next, when there is one.
+	Link     string
+	LinkText string
+}
+
+func (h *Handler) say(w http.ResponseWriter, r *http.Request, code int, user store.User, title string, m message) {
+	h.render(w, r, code, "message", title, user, m)
+}
+
+// fail answers 500 and puts the error on the request's log line. The errors
+// that reach it come from the database and the identity provider.
+func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	web.Note(r.Context(), slog.String("error", err.Error()))
+	h.say(w, r, http.StatusInternalServerError, store.User{}, "Something went wrong",
+		message{Text: "The request could not be completed. The service's log has the reason."})
+}
+
+// site returns the site with the given code.
+func (h *Handler) site(code string) (Site, bool) {
+	return h.settings.Get().Site(code)
+}
+
+// zone returns the time zone a site's times are shown in. A site that is no
+// longer configured still has records; they are shown in the first site's.
+func (h *Handler) zone(code string) *time.Location {
+	if s, ok := h.site(code); ok {
+		return s.Zone
+	}
+	return h.settings.Get().Zone()
+}
+
+// The one form every time on an admin page has, with its zone, since the
+// sites need not share one.
+const timeLayout = "Jan 2, 2006 3:04:05 PM MST"
+
+func (h *Handler) when(site string, t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(h.zone(site)).Format(timeLayout)
+}
+
+// sitesOf returns the sites a user reaches, in their configured order.
+func (h *Handler) sitesOf(user store.User) []Site {
+	var list []Site
+	for _, s := range h.settings.Get().Sites {
+		if user.Allows(s.Code) {
+			list = append(list, s)
+		}
+	}
+	return list
+}

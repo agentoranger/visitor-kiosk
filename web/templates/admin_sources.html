@@ -1,0 +1,56 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+{{range .Found}}<p class="ok" role="status">{{.}}</p>
+{{end}}
+{{range .Warnings}}<p class="problem" role="alert">{{.}}</p>
+{{end}}
+<p class="lead">Local accounts always sign in, whatever this page holds, so a wrong setting here locks nobody out. They are made on the <a href="/admin/users">Users</a> page. A name is looked for among them first.</p>
+
+<form method="post" action="/admin/sources" class="cards">
+  <section class="card stack wide">
+  <h2>Second factor</h2>
+  <label class="choice"><input type="checkbox" name="factor"{{if .RequireFactor}} checked{{end}}> Require a second factor of every account that signs in with a password, local or Active Directory</label>
+  <p class="note">While this is off, each account decides on its own account page. Once it is on, an account without a second factor reaches only that page until it has set one up, yours included. For sign-ins through Microsoft the second factor is Conditional Access, in Entra ID.</p>
+  </section>
+
+  <section class="card stack wide">
+  <h2>Entra ID</h2>
+  <label class="choice"><input type="checkbox" name="oidc_on"{{if .OIDC.On}} checked{{end}}> Sign in with Microsoft</label>
+  <label>Issuer <input name="oidc_issuer" value="{{.OIDC.Issuer}}" maxlength="512" placeholder="https://login.microsoftonline.com/TENANT-ID/v2.0" autocomplete="off" spellcheck="false"></label>
+  <label>Client ID <input name="oidc_client" value="{{.OIDC.ClientID}}" maxlength="255" autocomplete="off" spellcheck="false"></label>
+  <label>Client secret{{if .HasSecret}}: one is stored, and a new one replaces it{{end}} <input type="password" name="oidc_secret" maxlength="1024" autocomplete="off"></label>
+  <label>App role value of the Administrators <input name="oidc_admin" value="{{.OIDC.AdminRole}}" maxlength="120" autocomplete="off" spellcheck="false"></label>
+  <label>App role value of the Hosts <input name="oidc_host" value="{{.OIDC.HostRole}}" maxlength="120" autocomplete="off" spellcheck="false"></label>
+  {{if .Redirect}}<p class="note">Register this redirect URI with the app: <code>{{.Redirect}}</code>. Assign each of the two app roles to one group. Someone who holds both is an Administrator.</p>
+  {{else}}<p class="notice">Entra ID sends a sign-in back to this installation's public address, and none is set. Until it is set on the <a href="/admin/settings">Settings</a> page, nobody is offered Sign in with Microsoft.</p>{{end}}
+  </section>
+
+  <section class="card stack wide">
+  <h2>Active Directory</h2>
+  <label class="choice"><input type="checkbox" name="ldap_on"{{if .LDAP.On}} checked{{end}}> Sign in with an Active Directory name and password</label>
+  <label>Server, by the name its certificate carries <input name="ldap_host" value="{{.LDAP.Host}}" maxlength="253" placeholder="dc1.example.com" autocomplete="off" spellcheck="false"></label>
+  <label>Connection
+    <select name="ldap_security">
+      <option value="ldaps">LDAPS, port 636 (recommended)</option>
+      <option value="plain"{{if .LDAP.Plain}} selected{{end}}>LDAP without encryption, port 389</option>
+    </select>
+  </label>
+  {{if .LDAP.Plain}}<p class="problem">LDAP without encryption is chosen. Every name and password that signs in through the directory, the reading account's included, crosses the network in the clear. Choose LDAPS wherever the directory offers it.</p>{{end}}
+  <label>Port, where it is not the usual one <input name="ldap_port" value="{{.Port}}" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+  <label>For LDAPS, the certificate of the authority that signed the server's. Paste the file's text as it is: several certificates, any line endings and whatever a tool wrote around them are fine
+    <textarea name="ldap_ca" rows="6" maxlength="40000" spellcheck="false" autocomplete="off">{{.LDAP.CA}}</textarea></label>
+  {{if .Authorities}}<p class="note">Trusted now: {{range $i, $a := .Authorities}}{{if $i}}; {{end}}{{$a.Subject}}, until {{$a.Until.Format "January 2, 2006"}}{{end}}.</p>{{end}}
+  <label>Reading account, by its distinguished name <input name="ldap_bind" value="{{.LDAP.BindDN}}" maxlength="512" placeholder="CN=svc-visitor,OU=Service,DC=example,DC=com" autocomplete="off" spellcheck="false"></label>
+  <label>Its password{{if .HasPassword}}: one is stored, and a new one replaces it{{end}} <input type="password" name="ldap_password" maxlength="1024" autocomplete="off"></label>
+  <label>Base to search <input name="ldap_base" value="{{.LDAP.BaseDN}}" maxlength="512" placeholder="DC=example,DC=com" autocomplete="off" spellcheck="false"></label>
+  <label>Administrators' group, by its distinguished name <input name="ldap_admins" value="{{.LDAP.AdminGroup}}" maxlength="512" autocomplete="off" spellcheck="false"></label>
+  <label>Hosts' group, by its distinguished name <input name="ldap_hosts" value="{{.LDAP.HostGroup}}" maxlength="512" autocomplete="off" spellcheck="false"></label>
+  <p class="note">Members of groups inside these groups count. The reading account needs to read and nothing more. Someone in both groups is an Administrator.</p>
+  {{range .Suggest}}<label>Group whose people the tablet at {{.Site}} suggests, by its distinguished name <input name="ldap_suggest_{{.Site}}" value="{{.Group}}" maxlength="512" autocomplete="off" spellcheck="false"></label>
+  {{end}}<p class="note">A guest who types into Who are you visiting is offered the names of that group's people and of the site's Hosts, and can still write any other name. Being in such a group lets nobody sign in. A group of more than 1,000 people is not read. The names are read once a day, and whenever this page is saved.</p>
+  </section>
+
+  <p class="save"><button class="primary">{{icon "save"}}<span>Save</span></button></p>
+</form>
+{{end}}

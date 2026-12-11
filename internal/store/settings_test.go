@@ -1,0 +1,89 @@
+package store
+
+import (
+	"errors"
+	"slices"
+	"testing"
+)
+
+func TestSitesKeepTheirOrderAndGoOnlyWithoutATablet(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t) // one kiosk, enrolled at NYC
+	nyc := Site{Code: "NYC", Name: "New York", Zone: "America/New_York"}
+	stl := Site{Code: "STL", Name: "Warner Robins", Zone: "America/Chicago"}
+	for _, site := range []Site{nyc, stl, {Code: "ANX", Name: "Annex", Zone: "UTC"}} {
+		if err := f.PutSite(ctx, site); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A site that is put again keeps its place: the first stays the first.
+	nyc.Name, nyc.Zone = "New York office", "America/Detroit"
+	if err := f.PutSite(ctx, nyc); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := f.Sites(ctx)
+	if err != nil || len(sites) != 3 || sites[0] != nyc || sites[1] != stl || sites[2].Code != "ANX" {
+		t.Fatalf("the sites: %v, %v", sites, err)
+	}
+
+	// What was about a site's future goes with it.
+	if err := f.SetDirectoryPeople(ctx, "STL", []string{"Grace Hopper"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Expect(ctx, Expected{Site: "STL", Day: "2026-12-11", Name: "Ada Lovelace", Host: "Sam Host", Purpose: "A visit", EnteredBy: "admin"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveSite(ctx, "STL"); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := f.Suggestions(ctx, "STL"); err != nil || len(names) != 0 {
+		t.Errorf("suggested at a removed site: %v, %v", names, err)
+	}
+	if guests, err := f.ExpectedGuests(ctx, []string{"STL"}); err != nil || len(guests) != 0 {
+		t.Errorf("expected at a removed site: %v, %v", guests, err)
+	}
+
+	// A site with a tablet stays until the tablet is revoked, and its visits
+	// stay in the record after it.
+	f.checkIn(t, 1, "Jane Doe", t0)
+	if err := f.RemoveSite(ctx, "NYC"); !errors.Is(err, ErrInUse) {
+		t.Errorf("removing a site with a tablet: %v", err)
+	}
+	if err := f.RevokeKiosk(ctx, f.kiosk.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveSite(ctx, "NYC"); err != nil {
+		t.Errorf("removing a site whose tablet is revoked: %v", err)
+	}
+	if err := f.RemoveSite(ctx, "NYC"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removing a site that is gone: %v", err)
+	}
+	if visits, err := f.Visits(ctx, Filter{Site: "NYC"}); err != nil || len(visits) != 1 {
+		t.Errorf("the visits of a removed site: %v, %v", visits, err)
+	}
+	if report := f.verify(t, nil); !report.OK() {
+		t.Errorf("the record after a site was removed: %+v", report)
+	}
+	sites, _ = f.Sites(ctx)
+	if !slices.EqualFunc(sites, []string{"ANX"}, func(s Site, code string) bool { return s.Code == code }) {
+		t.Errorf("the sites left: %v", sites)
+	}
+}
+
+func TestSettingsAreStoredTogetherAndAnEmptyOneIsGone(t *testing.T) {
+	ctx := t.Context()
+	s := open(t)
+	if settings, err := s.Settings(ctx); err != nil || len(settings) != 0 {
+		t.Fatalf("a new database's settings: %v, %v", settings, err)
+	}
+	if err := s.PutSettings(ctx, map[string]string{"organization": "Example Aerospace", "retention_days": "90"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSettings(ctx, map[string]string{"organization": "", "retention_days": "30", "address": "https://visitor.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := s.Settings(ctx)
+	if err != nil || len(settings) != 2 || settings["retention_days"] != "30" || settings["address"] != "https://visitor.example.com" {
+		t.Errorf("the settings: %v, %v", settings, err)
+	}
+}

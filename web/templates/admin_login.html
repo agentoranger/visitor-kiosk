@@ -1,0 +1,14 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+<form method="post" action="/admin/login" class="stack">
+  <label>Name <input name="name" value="{{.Name}}" required maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus></label>
+  <label>Password <input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
+  <label>Code from your authenticator app, if your account has one
+    <input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code"></label>
+  <button class="primary">{{icon "sign-in"}}<span>Sign in</span></button>
+</form>
+{{if .Microsoft}}
+<p class="or"><span>or</span></p>
+<p><a class="button wide" href="/admin/login/oidc">{{icon "sso"}}<span>Sign in with Microsoft</span></a></p>
+{{end}}
+{{end}}

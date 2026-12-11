@@ -1,0 +1,446 @@
+package certs
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
+)
+
+var now = time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)
+
+// issue makes a certificate. A nil parent makes a root.
+func issue(t *testing.T, edit func(*x509.Certificate), parent *x509.Certificate, parentKey crypto.Signer, key crypto.Signer) *x509.Certificate {
+	t.Helper()
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	template := &x509.Certificate{
+		SerialNumber: serial, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.AddDate(1, 0, 0),
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	edit(template)
+	if parent == nil {
+		parent, parentKey = template, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), parentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func ecKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// pki is a root, an authority under it, and a server's certificate under
+// that, with its key.
+type pki struct {
+	root, authority, leaf *x509.Certificate
+	authorityKey, key     *ecdsa.PrivateKey
+}
+
+func newPKI(t *testing.T) pki {
+	t.Helper()
+	rootKey, authorityKey, key := ecKey(t), ecKey(t), ecKey(t)
+	ca := func(name string) func(*x509.Certificate) {
+		return func(c *x509.Certificate) {
+			c.Subject, c.IsCA, c.KeyUsage = pkix.Name{CommonName: name}, true, x509.KeyUsageCertSign
+		}
+	}
+	root := issue(t, ca("Example Root"), nil, nil, rootKey)
+	authority := issue(t, ca("Example Issuing"), root, rootKey, authorityKey)
+	leaf := issue(t, func(c *x509.Certificate) {
+		c.Subject = pkix.Name{CommonName: "visitor.example.com"}
+		c.DNSNames, c.IPAddresses = []string{"visitor.example.com"}, []net.IP{net.ParseIP("192.0.2.5")}
+		c.ExtKeyUsage, c.OCSPServer = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, []string{"http://ocsp.example.com"}
+	}, authority, authorityKey, key)
+	return pki{root: root, authority: authority, leaf: leaf, authorityKey: authorityKey, key: key}
+}
+
+func certPEM(certs ...*x509.Certificate) []byte {
+	var out bytes.Buffer
+	for _, cert := range certs {
+		pem.Encode(&out, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	}
+	return out.Bytes()
+}
+
+func pkcs8(t *testing.T, key crypto.Signer) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+// wrap puts a key under a password the way OpenSSL does: PBES2, PBKDF2 with
+// HMAC-SHA256, AES-256-CBC.
+func wrap(t *testing.T, key crypto.Signer, password string) []byte {
+	t.Helper()
+	plain := pkcs8(t, key)
+	pad := aes.BlockSize - len(plain)%aes.BlockSize
+	plain = append(plain, bytes.Repeat([]byte{byte(pad)}, pad)...)
+	salt, iv := make([]byte, 16), make([]byte, aes.BlockSize)
+	rand.Read(salt)
+	rand.Read(iv)
+	derived, err := pbkdf2.Key(sha256.New, password, salt, 2048, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := aes.NewCipher(derived)
+	data := make([]byte, len(plain))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(data, plain)
+	raw := func(v any) asn1.RawValue {
+		der, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asn1.RawValue{FullBytes: der}
+	}
+	der, err := asn1.Marshal(encryptedKey{
+		Algorithm: algorithm{ID: oidPBES2, Params: raw(pbes2Params{
+			Derivation: algorithm{ID: oidPBKDF2, Params: raw(pbkdf2Params{Salt: salt, Iterations: 2048,
+				PRF: algorithm{ID: asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 9}, Params: asn1.NullRawValue}})},
+			Scheme: algorithm{ID: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42}, Params: raw(iv)},
+		})},
+		Data: data,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: der})
+}
+
+func problem(err error) string {
+	var p Problem
+	if errors.As(err, &p) {
+		return string(p)
+	}
+	return ""
+}
+
+func TestEveryFormACertificateComesIn(t *testing.T) {
+	p := newPKI(t)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, p.key)})
+	sec1, _ := x509.MarshalECPrivateKey(p.key)
+	modern, err := pkcs12.Modern.Encode(p.key, p.leaf, []*x509.Certificate{p.authority, p.root}, "s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := pkcs12.Legacy.Encode(p.key, p.leaf, []*x509.Certificate{p.authority}, "s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := pkcs12.Passwordless.Encode(p.key, p.leaf, []*x509.Certificate{p.authority}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := pkcs12.Modern.Encode(p.key, p.leaf, []*x509.Certificate{p.authority}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	//lint:ignore SA1019 the test makes what older tools wrote
+	old, err := x509.EncryptPEMBlock(rand.Reader, "EC PRIVATE KEY", sec1, []byte("s3cret"), x509.PEMCipherAES256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a Windows export through OpenSSL looks like: bag attributes
+	// around every block, the chain before the certificate, and the line
+	// endings of the system that wrote it.
+	windows := "\xef\xbb\xbfBag Attributes\r\n    localKeyID: 01 00 00 00\r\n    friendlyName: visitor\r\nsubject=CN = Example Issuing\r\nissuer=CN = Example Root\r\n" +
+		strings.ReplaceAll(string(certPEM(p.authority)), "\n", "\r\n") +
+		"Bag Attributes\r\n    localKeyID: 01 00 00 00\r\nsubject=CN = visitor.example.com\r\n" +
+		strings.ReplaceAll(string(certPEM(p.leaf)), "\n", "\r\n") +
+		"Bag Attributes\r\n    Microsoft Local Key set: <No Values>\r\nKey Attributes\r\n    X509v3 Key Usage: 80\r\n" +
+		strings.ReplaceAll(string(keyPEM), "\n", "\r\n") + "\r\n\r\n"
+	oldMac := strings.ReplaceAll(string(certPEM(p.leaf, p.authority))+string(keyPEM), "\n", "\r")
+
+	tests := []struct {
+		name     string
+		files    [][]byte
+		password string
+		chain    int
+	}{
+		{"three PEM files", [][]byte{certPEM(p.leaf), keyPEM, certPEM(p.authority, p.root)}, "", 1},
+		{"the key first, the chain upside down", [][]byte{keyPEM, certPEM(p.root, p.authority, p.leaf)}, "", 1},
+		{"one PEM file with everything", [][]byte{append(certPEM(p.leaf, p.authority), keyPEM...)}, "", 1},
+		{"no chain", [][]byte{certPEM(p.leaf), keyPEM}, "", 0},
+		{"an export with bag attributes and Windows line endings", [][]byte{[]byte(windows)}, "", 1},
+		{"old Macintosh line endings", [][]byte{[]byte(oldMac)}, "", 1},
+		{"a key as SEC 1", [][]byte{certPEM(p.leaf), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1})}, "", 0},
+		{"a key under a password, the old way", [][]byte{certPEM(p.leaf, p.authority), pem.EncodeToMemory(old)}, "s3cret", 1},
+		{"a key under a password, as PKCS #8", [][]byte{certPEM(p.leaf, p.authority), wrap(t, p.key, "s3cret")}, "s3cret", 1},
+		{"DER files", [][]byte{p.leaf.Raw, pkcs8(t, p.key), p.authority.Raw}, "", 1},
+		{"base64 without its first and last line", [][]byte{[]byte(base64.StdEncoding.EncodeToString(p.leaf.Raw)), keyPEM}, "", 0},
+		{"a PFX as tools write it now", [][]byte{modern}, "s3cret", 1},
+		{"a PFX as tools wrote it for decades", [][]byte{legacy}, "s3cret", 1},
+		{"a PFX without a password", [][]byte{open}, "", 1},
+		{"a PFX with an empty password", [][]byte{empty}, "", 1},
+		{"a PFX and a chain file beside it", [][]byte{open, certPEM(p.root)}, "", 1},
+		{"the same certificate twice", [][]byte{certPEM(p.leaf, p.leaf, p.authority, p.authority), keyPEM}, "", 1},
+	}
+	for _, test := range tests {
+		bundle, _, err := Parse(test.files, test.password, now)
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+		if !bundle.Leaf.Equal(p.leaf) || len(bundle.Chain) != test.chain || (test.chain == 1 && !bundle.Chain[0].Equal(p.authority)) || !p.key.Equal(bundle.Key) {
+			t.Errorf("%s: the certificate %s with a chain of %d", test.name, name(bundle.Leaf), len(bundle.Chain))
+		}
+		// What the web server is given is the same two files whatever came in.
+		cert, key, err := bundle.PEM()
+		if err != nil || !bytes.Equal(cert, certPEM(append([]*x509.Certificate{p.leaf}, bundle.Chain...)...)) || !bytes.Equal(key, keyPEM) || bytes.Contains(cert, []byte("\r")) {
+			t.Errorf("%s: written as\n%s%s, %v", test.name, cert, key, err)
+		}
+	}
+
+	// The key read back is the key, and the chain the chain.
+	cert, key, _ := (&Bundle{Leaf: p.leaf, Chain: []*x509.Certificate{p.authority}, Key: p.key}).PEM()
+	if back, err := ReadKey(key); err != nil || !p.key.Equal(back) {
+		t.Errorf("the key read back: %v", err)
+	}
+	if back, err := ReadChain(cert); err != nil || len(back) != 2 || !back[0].Equal(p.leaf) {
+		t.Errorf("the chain read back: %v", err)
+	}
+}
+
+func TestWhatIsToldAboutACertificateThatIsTaken(t *testing.T) {
+	p := newPKI(t)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, p.key)})
+	notes := func(files ...[]byte) string {
+		t.Helper()
+		_, notes, err := Parse(files, "", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(notes, "\n")
+	}
+	if got := notes(certPEM(p.leaf, p.authority), keyPEM); got != "" {
+		t.Errorf("a whole chain: %s", got)
+	}
+	if got := notes(certPEM(p.leaf), keyPEM); !strings.Contains(got, "Example Issuing, was not uploaded") || !strings.Contains(got, "staple") {
+		t.Errorf("no chain: %s", got)
+	}
+	if got := notes(certPEM(p.leaf, p.authority, p.root), keyPEM); !strings.Contains(got, "The root certificate Example Root was left out") {
+		t.Errorf("a root: %s", got)
+	}
+	stray := issue(t, func(c *x509.Certificate) { c.Subject, c.IsCA = pkix.Name{CommonName: "Another"}, true }, nil, nil, ecKey(t))
+	if got := notes(certPEM(p.leaf, p.authority, stray), keyPEM); !strings.Contains(got, "1 of the uploaded certificates are not part") {
+		t.Errorf("a stray: %s", got)
+	}
+	soon := issue(t, func(c *x509.Certificate) {
+		c.Subject, c.DNSNames, c.NotAfter = pkix.Name{CommonName: "soon"}, []string{"soon.example.com"}, now.Add(10*24*time.Hour)
+	}, p.authority, p.authorityKey, p.key)
+	if got := notes(certPEM(soon, p.authority), keyPEM); !strings.Contains(got, "which is within 30 days") {
+		t.Errorf("ending soon: %s", got)
+	}
+	// A root that issued the certificate itself is its chain.
+	rootKey := ecKey(t)
+	root := issue(t, func(c *x509.Certificate) {
+		c.Subject, c.IsCA, c.KeyUsage = pkix.Name{CommonName: "Small Root"}, true, x509.KeyUsageCertSign
+	}, nil, nil, rootKey)
+	direct := issue(t, func(c *x509.Certificate) {
+		c.Subject, c.DNSNames = pkix.Name{CommonName: "direct"}, []string{"direct.example.com"}
+	}, root, rootKey, p.key)
+	bundle, said, err := Parse([][]byte{certPEM(direct, root), keyPEM}, "", now)
+	if err != nil || len(bundle.Chain) != 1 || len(said) != 0 {
+		t.Errorf("issued by a root: chain of %d, %v, %v", len(bundle.Chain), said, err)
+	}
+
+	info := Describe(p.leaf, []*x509.Certificate{p.authority})
+	if info.Subject != "visitor.example.com" || info.Issuer != "Example Issuing" || strings.Join(info.Names, " ") != "visitor.example.com 192.0.2.5" ||
+		info.Key != "ECDSA, P-256" || info.SelfSigned || !info.Stapling || len(info.Fingerprint) != 95 || strings.Join(info.Chain, "") != "Example Issuing" {
+		t.Errorf("described as %+v", info)
+	}
+	if Describe(p.leaf, nil).Stapling {
+		t.Error("stapling without the issuer's certificate")
+	}
+	if !Covers(p.leaf, "visitor.example.com") || !Covers(p.leaf, "192.0.2.5") || Covers(p.leaf, "other.example.com") || Covers(p.leaf, "192.0.2.6") {
+		t.Error("what the certificate covers")
+	}
+}
+
+func TestWhatIsNotTakenAndWhy(t *testing.T) {
+	p := newPKI(t)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, p.key)})
+	otherKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, ecKey(t))})
+	pfx, _ := pkcs12.Modern.Encode(p.key, p.leaf, nil, "s3cret")
+	leafOf := func(edit func(*x509.Certificate)) []byte {
+		return certPEM(issue(t, func(c *x509.Certificate) {
+			c.Subject, c.DNSNames = pkix.Name{CommonName: "visitor.example.com"}, []string{"visitor.example.com"}
+			edit(c)
+		}, p.authority, p.authorityKey, p.key))
+	}
+	weak, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakCert := issue(t, func(c *x509.Certificate) {
+		c.Subject, c.DNSNames = pkix.Name{CommonName: "weak"}, []string{"weak.example.com"}
+	}, p.authority, p.authorityKey, weak)
+	cut := certPEM(p.leaf)
+	cut = cut[:len(cut)/2]
+
+	tests := []struct {
+		name     string
+		files    [][]byte
+		password string
+		want     string
+	}{
+		{"nothing", nil, "", "No certificate and no key were found"},
+		{"text that is neither", [][]byte{[]byte("Dear administrator, please find attached")}, "", "neither PEM, nor"},
+		{"a certificate alone", [][]byte{certPEM(p.leaf, p.authority)}, "", "no key to go with it"},
+		{"a key alone", [][]byte{keyPEM}, "", "no certificate to go with it"},
+		{"a key that is another's", [][]byte{certPEM(p.leaf), otherKey}, "", "The key does not belong to any of the uploaded certificates"},
+		{"the authority's certificate with the server's key", [][]byte{certPEM(p.authority), keyPEM}, "", "The key does not belong"},
+		{"a file cut short", [][]byte{cut, keyPEM}, "", "holds no whole block"},
+		{"a damaged certificate", [][]byte{pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.leaf.Raw[:100]}), keyPEM}, "", "damaged or cut short"},
+		{"a PFX without its password", [][]byte{pfx}, "", "protected by a password"},
+		{"a PFX with a wrong password", [][]byte{pfx}, "wrong", "The password does not open the PFX file."},
+		{"a wrapped key without its password", [][]byte{certPEM(p.leaf), wrap(t, p.key, "s3cret")}, "", "The key is protected by a password."},
+		{"a wrapped key with a wrong password", [][]byte{certPEM(p.leaf), wrap(t, p.key, "s3cret")}, "wrong", "The password does not open the key."},
+		{"a certificate that ended", [][]byte{leafOf(func(c *x509.Certificate) { c.NotBefore, c.NotAfter = now.AddDate(-2, 0, 0), now.AddDate(0, 0, -1) }), keyPEM}, "", "The certificate ended on December 9, 2026."},
+		{"a certificate without a name", [][]byte{leafOf(func(c *x509.Certificate) { c.DNSNames = nil }), keyPEM}, "", "names no host"},
+		{"a certificate for signing mail", [][]byte{leafOf(func(c *x509.Certificate) { c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageEmailProtection} }), keyPEM}, "", "was not issued for a web server"},
+		{"an authority's own certificate and key", [][]byte{certPEM(p.authority), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, p.authorityKey)})}, "", "the certificate of an authority, not of a server"},
+		{"a key of 1024 bits", [][]byte{certPEM(weakCert), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, weak)})}, "", "has 1024 bits"},
+		{"a file far too large", [][]byte{bytes.Repeat([]byte("A"), MaxFile+1)}, "", "larger than a certificate file gets"},
+	}
+	for _, test := range tests {
+		if _, _, err := Parse(test.files, test.password, now); !strings.Contains(problem(err), test.want) {
+			t.Errorf("%s: %v", test.name, err)
+		}
+	}
+}
+
+func TestTheAuthoritiesToTrust(t *testing.T) {
+	p := newPKI(t)
+	text := "subject=CN = Example Root\r\n" + strings.ReplaceAll(string(certPEM(p.root, p.authority, p.root)), "\n", "\r\n")
+	clean, list, err := Authorities([]byte(text), now)
+	if err != nil || len(list) != 2 || clean != string(certPEM(p.root, p.authority)) {
+		t.Errorf("two authorities, one of them twice: %d, %v\n%s", len(list), err, clean)
+	}
+	if clean, list, err := Authorities([]byte("  \n"), now); err != nil || clean != "" || list != nil {
+		t.Errorf("nothing: %q %v %v", clean, list, err)
+	}
+	if clean, _, err := Authorities(p.root.Raw, now); err != nil || clean != string(certPEM(p.root)) {
+		t.Errorf("DER: %v", err)
+	}
+	for want, text := range map[string][]byte{
+		"is not the certificate of an authority": certPEM(p.leaf),
+		"No certificate was found":               []byte("-----BEGIN PRIVATE KEY-----\n" + base64.StdEncoding.EncodeToString(pkcs8(t, p.key)) + "\n-----END PRIVATE KEY-----\n"),
+		"neither PEM":                            []byte("dc1.example.com"),
+		"ended on": certPEM(issue(t, func(c *x509.Certificate) {
+			c.Subject, c.IsCA, c.NotAfter = pkix.Name{CommonName: "Old Root"}, true, now.Add(-time.Hour)
+		}, nil, nil, ecKey(t))),
+	} {
+		if _, _, err := Authorities(text, now); !strings.Contains(problem(err), want) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+}
+
+func TestWhatAnInstallationMakesForItself(t *testing.T) {
+	bundle, err := SelfSigned([]string{" Visitor.Example.com ", "192.0.2.5", "", "::1"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := bundle.Leaf
+	if !selfSigned(leaf) || leaf.IsCA || !Covers(leaf, "visitor.example.com") || !Covers(leaf, "192.0.2.5") || !Covers(leaf, "::1") ||
+		leaf.NotAfter.Sub(now) < 700*24*time.Hour || leaf.Subject.CommonName != "visitor.example.com" {
+		t.Errorf("the self-signed certificate: %+v", Describe(leaf, nil))
+	}
+	// It is a certificate this package would take as an upload.
+	cert, key, _ := bundle.PEM()
+	if _, notes, err := Parse([][]byte{cert, key}, "", now); err != nil || len(notes) != 0 {
+		t.Errorf("uploaded again: %v %v", notes, err)
+	}
+	for _, hosts := range [][]string{nil, {""}, {"not a name"}, {"visitor.example.com/admin"}, {"-x.example.com"}, {"a..b"}, make([]string, 0)} {
+		if _, err := SelfSigned(hosts, now); problem(err) == "" {
+			t.Errorf("a certificate for %q: %v", hosts, err)
+		}
+	}
+
+	// A request: the authority signs it, and its answer joins the key.
+	p := newPKI(t)
+	for _, kind := range []string{KeyECDSA, KeyRSA} {
+		key, text, err := Request([]string{"visitor.example.com", "192.0.2.5"}, "Example Aerospace", kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, _ := pem.Decode(text)
+		request, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil || request.CheckSignature() != nil || request.Subject.CommonName != "visitor.example.com" || request.Subject.Organization[0] != "Example Aerospace" ||
+			len(request.DNSNames) != 1 || len(request.IPAddresses) != 1 {
+			t.Fatalf("the %s request: %+v, %v", kind, request, err)
+		}
+		signed := issue(t, func(c *x509.Certificate) {
+			c.Subject, c.DNSNames, c.IPAddresses = request.Subject, request.DNSNames, request.IPAddresses
+		}, p.authority, p.authorityKey, key)
+		// The authority answers with its chain, in PKCS #7's order or any other.
+		bundle, _, err := Pair([][]byte{certPEM(p.authority, signed)}, key, now)
+		if err != nil || !bundle.Leaf.Equal(signed) || len(bundle.Chain) != 1 {
+			t.Errorf("the %s answer joined: %v", kind, err)
+		}
+		// Another request's answer is not this one's.
+		if _, _, err := Pair([][]byte{certPEM(p.leaf, p.authority)}, key, now); !strings.Contains(problem(err), "was issued for the request this installation made") {
+			t.Errorf("another certificate for the %s request: %v", kind, err)
+		}
+	}
+	if _, _, err := Request([]string{"visitor.example.com"}, "", "dsa"); problem(err) == "" {
+		t.Error("a request with a key that is neither")
+	}
+}
+
+func TestWhatRootReadsIsPEMAlone(t *testing.T) {
+	p := newPKI(t)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, p.key)})
+	bundle, _, err := Handed(append(certPEM(p.leaf), keyPEM...), now)
+	if err != nil || !bundle.Leaf.Equal(p.leaf) {
+		t.Fatalf("a certificate and its key in one file: %v", err)
+	}
+	// A PKCS #12 file names how many rounds opening it takes, and DER and
+	// bare base64 are an upload's forms: none of them is read here.
+	pfx, _ := pkcs12.Passwordless.Encode(p.key, p.leaf, nil, "")
+	for name, file := range map[string][]byte{
+		"a PKCS #12 file":             pfx,
+		"a certificate in DER":        p.leaf.Raw,
+		"a certificate without a key": certPEM(p.leaf),
+		"a key without a certificate": keyPEM,
+		"nothing":                     nil,
+	} {
+		if _, _, err := Handed(file, now); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+	}
+}

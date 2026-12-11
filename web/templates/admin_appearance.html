@@ -1,0 +1,131 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+<p class="lead">The look of the staff pages and of every tablet: three colours for light, three for dark, and a few choices of style. Every other colour on a page is mixed from those three. Below them, what the tablet's first page shows: your logo, a welcome message and a background.</p>
+
+<section class="card">
+<h2>Ready-made looks</h2>
+<form method="post" action="/admin/appearance" class="presets">
+  {{range .Presets}}<button name="preset" value="{{.Name}}"{{if .On}} class="on" aria-pressed="true"{{end}}>
+    <svg viewBox="0 0 96 40" aria-hidden="true" focusable="false">
+      <rect width="48" height="40" fill="{{.Light.Surface}}"/><circle cx="17" cy="20" r="8" fill="{{.Light.Ink}}"/><circle cx="33" cy="20" r="8" fill="{{.Light.Accent}}"/>
+      <rect x="48" width="48" height="40" fill="{{.Dark.Surface}}"/><circle cx="63" cy="20" r="8" fill="{{.Dark.Ink}}"/><circle cx="79" cy="20" r="8" fill="{{.Dark.Accent}}"/>
+    </svg>
+    <span>{{.Name}}</span>
+  </button>
+  {{end}}
+</form>
+<p class="note">Choosing one saves it at once, with its own mode, corners and icons.</p>
+</section>
+
+<section class="card">
+<h2>Your own</h2>
+<form method="post" action="/admin/appearance" class="stack wide">
+  <fieldset>
+    <legend>Mode</legend>
+    <label class="choice"><input type="radio" name="mode" value="auto"{{if eq .Theme.Mode "auto"}} checked{{end}}> Follow each device: light or dark as it is set there</label>
+    <label class="choice"><input type="radio" name="mode" value="light"{{if eq .Theme.Mode "light"}} checked{{end}}> Always light</label>
+    <label class="choice"><input type="radio" name="mode" value="dark"{{if eq .Theme.Mode "dark"}} checked{{end}}> Always dark</label>
+  </fieldset>
+
+  <div class="columns">
+    <fieldset class="look-light sample">
+      <legend>Light</legend>
+      <div class="fields">
+        <label>Ink <input type="color" name="light_ink" value="{{.Theme.Light.Ink}}"></label>
+        <label>Accent <input type="color" name="light_accent" value="{{.Theme.Light.Accent}}"></label>
+        <label>Surface <input type="color" name="light_surface" value="{{.Theme.Light.Surface}}"></label>
+      </div>
+      <div class="preview" aria-hidden="true">
+        <p><strong>Welcome</strong> <span class="note">as it is saved now</span></p>
+        <p>{{range .Icons}}{{icon .}}{{end}}</p>
+        <p><span class="button primary">Check in</span> <span class="button">Check out</span></p>
+      </div>
+    </fieldset>
+    <fieldset class="look-dark sample">
+      <legend>Dark</legend>
+      <div class="fields">
+        <label>Ink <input type="color" name="dark_ink" value="{{.Theme.Dark.Ink}}"></label>
+        <label>Accent <input type="color" name="dark_accent" value="{{.Theme.Dark.Accent}}"></label>
+        <label>Surface <input type="color" name="dark_surface" value="{{.Theme.Dark.Surface}}"></label>
+      </div>
+      <div class="preview" aria-hidden="true">
+        <p><strong>Welcome</strong> <span class="note">as it is saved now</span></p>
+        <p>{{range .Icons}}{{icon .}}{{end}}</p>
+        <p><span class="button primary">Check in</span> <span class="button">Check out</span></p>
+      </div>
+    </fieldset>
+  </div>
+  <p class="note">Ink is the colour of text and outlines, accent of everything that can be pressed, and surface of what both lie on. A palette is refused when its ink cannot be read on its surface, a contrast under 4.5, or its accent cannot be seen on it, a contrast under 3.</p>
+
+  <fieldset>
+    <legend>Style</legend>
+    <div class="fields">
+      <label>Corners
+        <select name="corners">
+          <option value="square"{{if eq .Theme.Corners "square"}} selected{{end}}>Square</option>
+          <option value="soft"{{if eq .Theme.Corners "soft"}} selected{{end}}>Soft</option>
+          <option value="round"{{if eq .Theme.Corners "round"}} selected{{end}}>Round</option>
+        </select>
+      </label>
+      <label>Icons
+        <select name="icons">
+          <option value="duotone"{{if eq .Theme.Icons "duotone"}} selected{{end}}>Two colours: ink and accent</option>
+          <option value="mono"{{if eq .Theme.Icons "mono"}} selected{{end}}>One colour: ink alone</option>
+        </select>
+      </label>
+      <label>Strength of the fill inside an icon, 0 to 40 percent <input type="number" name="tint" min="0" max="40" required value="{{.Theme.Tint}}"></label>
+    </div>
+  </fieldset>
+
+  <button class="primary">{{icon "save"}}<span>Save the look</span></button>
+</form>
+</section>
+
+<section class="card">
+<h2>Welcome message</h2>
+<form method="post" action="/admin/appearance/welcome" class="stack wide">
+  <label>The line under the logo on the tablet's first page <input name="welcome" value="{{.Welcome}}" maxlength="200" autocomplete="off"></label>
+  <p class="note">Leave it empty for none: the page then shows no line and keeps no room for one.</p>
+  <button class="primary">{{icon "save"}}<span>Save the message</span></button>
+</form>
+</section>
+
+<div class="columns">
+{{range .Media}}<section class="card">
+<h2>{{.Title}}</h2>
+{{if .File.Name}}
+<p class="media {{if .Dark}}look-dark{{else}}look-light{{end}}">{{if .File.Video}}<video src="{{.File.URL}}" autoplay muted loop playsinline aria-label="The background video"></video>{{else}}<img src="{{.File.URL}}" alt="{{.Title}}, as it is in use">{{end}}</p>
+{{end}}
+{{if eq .Slot "background"}}
+{{if .File.Name}}<p class="note">{{.File.Type}}, {{.Size}}</p>
+{{end}}<p class="note">{{.Note}}</p>
+<form method="post" action="/admin/appearance/background" enctype="multipart/form-data" class="stack wide">
+  <fieldset>
+    <legend>Behind the tablet's screens</legend>
+    <label class="choice"><input type="radio" name="background" value="none"{{if eq $.Background "none"}} checked{{end}}> Nothing: the look's own page</label>
+    <label class="choice"><input type="radio" name="background" value="color"{{if eq $.Background "color"}} checked{{end}}> A solid colour <input type="color" name="color" value="{{$.Backdrop}}" aria-label="The background colour"></label>
+    <label class="choice"><input type="radio" name="background" value="media"{{if eq $.Background "media"}} checked{{end}}> {{if .File.Name}}The picture or video above{{else}}A picture or a video{{end}}</label>
+  </fieldset>
+  <label>{{if .File.Name}}Another picture or video, to take its place{{else}}The picture or video{{end}} <input type="file" name="file" accept="{{.Accept}}"></label>
+  <button class="primary">{{icon "save"}}<span>Save the background</span></button>
+</form>
+{{else}}
+{{if .File.Name}}
+<form method="post" action="/admin/appearance/media/remove" class="filters">
+  <input type="hidden" name="slot" value="{{.Slot}}">
+  <span class="note">{{.File.Type}}, {{.Size}}</span>
+  <button>{{icon "deny"}}<span>Remove</span></button>
+</form>
+{{end}}
+<p class="note">{{.Note}}</p>
+<form method="post" action="/admin/appearance/media" enctype="multipart/form-data" class="stack wide">
+  <input type="hidden" name="slot" value="{{.Slot}}">
+  <label>File <input type="file" name="file" required accept="{{.Accept}}"></label>
+  <button>{{icon "upload"}}<span>{{if .File.Name}}Replace it{{else}}Upload{{end}}</span></button>
+</form>
+{{end}}
+</section>
+{{end}}</div>
+<p class="note">These files are kept on this installation, beside the database and not in it: a backup does not hold them, and after a rebuild from a backup they are uploaded again.</p>
+{{end}}

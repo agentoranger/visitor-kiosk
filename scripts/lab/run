@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs one shell command in the lab's builder, in the working tree as it is
+# now, and brings nothing back: for a look at what a check alone does not
+# show.
+#
+#   scripts/lab/run 'go test -run TestVerify -v ./internal/store'
+set -eu
+# shellcheck source=scripts/lab/lib.sh
+. "$(dirname "$0")/lib.sh"
+# shellcheck source=scripts/lab/builder.sh
+. "$(dirname "$0")/builder.sh"
+
+[ "$#" -eq 1 ] || die "usage: scripts/lab/run '<shell command>'"
+
+lab_init
+address=$(lab_builder)
+lab_ssh "$address" "cd /src && $1"

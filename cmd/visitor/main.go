@@ -1,0 +1,501 @@
+// Command visitor is the visitor check-in kiosk: one binary that serves the
+// kiosk page, the admin pages and the API, and owns the SQLite database.
+//
+// This package only wires the parts together. The design is docs/DESIGN.md.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/admin"
+	"github.com/agentoranger/visitor-kiosk/internal/apply"
+	"github.com/agentoranger/visitor-kiosk/internal/auth"
+	"github.com/agentoranger/visitor-kiosk/internal/backup"
+	"github.com/agentoranger/visitor-kiosk/internal/config"
+	"github.com/agentoranger/visitor-kiosk/internal/kiosk"
+	"github.com/agentoranger/visitor-kiosk/internal/media"
+	"github.com/agentoranger/visitor-kiosk/internal/notify"
+	"github.com/agentoranger/visitor-kiosk/internal/sched"
+	"github.com/agentoranger/visitor-kiosk/internal/settings"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/system"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+	frontend "github.com/agentoranger/visitor-kiosk/web"
+)
+
+// The release tag and the commit it was built from, set by the build with
+// -ldflags. Together they are the build's version: the health route reports
+// it, the static files are served under it, and a kiosk page that another
+// build rendered loads itself anew.
+var (
+	version = "dev"
+	commit  = "none"
+)
+
+func main() {
+	build := version + "-" + commit
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(build)
+		return
+	}
+	// Root's own run, which cron starts each minute: it applies what an
+	// Administrator asked for about the web server and the update run, and
+	// is the only part of this binary that ever runs as root.
+	if len(os.Args) > 1 && os.Args[1] == "system" {
+		// Cron gives its jobs a short path, and the web server and the service
+		// manager are not on it.
+		os.Setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		// The time is this run's own as well as its programs': a run that hangs
+		// would keep the update run's lock, and nothing would ever update again.
+		time.AfterFunc(5*time.Minute, func() {
+			fmt.Fprintln(os.Stderr, "visitor system: gave up after five minutes")
+			os.Exit(1)
+		})
+		err := apply.Run(ctx, apply.Production, apply.System, time.Now())
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "visitor system:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// Anything else is a mistake, and so is root: either would take the
+	// running service's socket and open its database a second time.
+	if len(os.Args) > 1 || os.Geteuid() == 0 {
+		fmt.Fprintln(os.Stderr, "usage: visitor            the service, as its own user and never as root")
+		fmt.Fprintln(os.Stderr, "       visitor version    the build")
+		fmt.Fprintln(os.Stderr, "       visitor system     root's run, which cron starts each minute")
+		os.Exit(2)
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	// From the first signal on, a second one ends the process at once.
+	context.AfterFunc(ctx, stop)
+	err := run(ctx, logger, os.Getenv, build, paths{
+		socket: config.Socket,
+		data:   config.DataDir,
+		status: config.UpdateStatus,
+	})
+	stop()
+	if err != nil {
+		logger.Error("the service stopped", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+}
+
+// paths are where the service lives. They are fixed in production; the
+// tests put them in a temporary folder.
+type paths struct {
+	socket string // the Unix socket Caddy reaches the service on
+	data   string // the data directory, which holds the database
+	status string // the file the update run leaves its outcome in
+	// passwords hashes the local accounts' passwords. The zero value does
+	// the full work; the tests do less.
+	passwords auth.Passwords
+}
+
+// run is the whole service. It returns when ctx is done and everything has
+// shut down, or at once with the reason the service cannot start.
+func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, build string, p paths) error {
+	templates, err := fs.Sub(frontend.Files, "templates")
+	if err != nil {
+		return err
+	}
+	static, err := fs.Sub(frontend.Files, "static")
+	if err != nil {
+		return err
+	}
+
+	// Every file the service touches is reached through the data directory.
+	root, err := os.OpenRoot(p.data)
+	if err != nil {
+		return fmt.Errorf("data directory: %w", err)
+	}
+	defer root.Close()
+
+	// Startup is the only code that opens the database, and the only code
+	// that swaps it: a restore or a reset that an admin staged is put in
+	// place first. The log line names the admin and both chain heads, and
+	// neither that line nor the event in the new chain can be removed by the
+	// admin who did it. A staged database that cannot be applied is dropped,
+	// and the lobby goes on with the database it had.
+	path := filepath.Join(p.data, "visitor.db")
+	replaced, err := store.ApplyPending(ctx, path, time.Now())
+	if err != nil {
+		logger.Error("a staged restore or reset was not applied", slog.String("error", err.Error()))
+	}
+	if replaced != nil {
+		logger.Warn("the database was replaced", slog.String("by", string(replaced.Kind)), slog.String("admin", replaced.By),
+			slog.Int64("replaced_event", replaced.Replaced.Seq), slog.String("replaced_head", replaced.Replaced.Hash),
+			slog.Int64("event", replaced.Head.Seq), slog.String("head", replaced.Head.Hash))
+	}
+
+	// The migrations run inside Open, then the record is verified, and only
+	// then is anything served. A record that fails its check raises the alert
+	// and never stops the service: the lobby keeps working and new events
+	// keep appending.
+	db, err := store.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			logger.Error("closing the database", slog.String("error", err.Error()))
+		}
+	}()
+	alerts := &web.Alerts{}
+	report, err := db.Verify(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("verify: %w", err)
+	}
+	alerts.Set(web.ChainBroken, !report.OK())
+	if !report.OK() {
+		logger.Error("the record failed its check at startup",
+			slog.Int("problems", report.Total), slog.Any("first", report.Problems))
+	}
+
+	// What an Administrator set on the staff pages. A first start, and the
+	// first start of this release on an older installation, take what the
+	// settings file holds for whatever is not set yet.
+	live, err := settings.Load(ctx, db, build)
+	if err != nil {
+		return fmt.Errorf("settings: %w", err)
+	}
+	library, err := media.Open(filepath.Join(p.data, "media"))
+	if err != nil {
+		return err
+	}
+	if err := live.UseMedia(ctx, library); err != nil {
+		return err
+	}
+	took, wrong := live.Seed(ctx, getenv)
+	if len(took) > 0 {
+		logger.Info("settings taken from the settings file", slog.Any("taken", took))
+	}
+	for _, err := range wrong {
+		logger.Error("a value of the settings file was not taken", slog.String("error", err.Error()))
+	}
+
+	if err := firstUser(ctx, logger, root, db, p.passwords); err != nil {
+		return err
+	}
+
+	// The sign-in sources an Administrator set up. Settings that are not
+	// whole leave both off and stop nothing: the local accounts sign in.
+	sources, err := auth.New(auth.Options{Root: root})
+	if err != nil {
+		return err
+	}
+	if err := sources.Fault(); err != nil {
+		logger.Error("the stored sign-in sources were not taken, and both are off", slog.String("error", err.Error()))
+	}
+
+	// The schedule's time of day is read on the clock of the first site.
+	backups, err := backup.New(backup.Options{Root: root, Snapshot: db.Snapshot, Zone: live.Get().Zone()})
+	if err != nil {
+		return err
+	}
+	alerts.Set(web.BackupFailed, backups.Failed())
+	// The address Entra ID answers to and the clock of the schedule follow
+	// the settings from now on.
+	live.OnChange(func(c *settings.Current) {
+		sources.SetRedirect(c.Callback())
+		backups.SetZone(c.Zone())
+	})
+
+	// What an Administrator asks of the container goes through a folder of
+	// the data directory, and root's answers come back beside the update
+	// run's own.
+	desk, err := system.Open(root, filepath.Dir(p.status))
+	if err != nil {
+		return err
+	}
+
+	// A restore or a reset ends this run: the supervisor starts the service
+	// again, and that start puts the new database in place.
+	ctx, restart := context.WithCancel(ctx)
+	defer restart()
+
+	kioskRoutes, err := kiosk.New(kiosk.Options{
+		Store:     db,
+		Notifier:  notify.Log{Logger: logger},
+		Settings:  live,
+		Now:       time.Now,
+		Version:   build,
+		Templates: templates,
+		Icon:      frontend.Icon,
+	})
+	if err != nil {
+		return err
+	}
+	adminRoutes, err := admin.New(admin.Options{
+		Store:     db,
+		Sources:   sources,
+		Passwords: p.passwords,
+		Backup:    backups,
+		System:    desk,
+		Restart:   restart,
+		Settings:  live,
+		Alerts:    alerts,
+		Now:       time.Now,
+		Version:   build,
+		Templates: templates,
+		Icon:      frontend.Icon,
+	})
+	if err != nil {
+		return err
+	}
+
+	mux := http.NewServeMux()
+	kioskRoutes.Register(mux)
+	adminRoutes.Register(mux)
+	mux.Handle(web.StaticPattern, web.Static(build, static))
+	mux.Handle(web.LookPattern, web.Styles(static, func() (string, string) { now := live.Get(); return now.Look, now.CSS() }))
+	mux.Handle(media.Pattern, library)
+	mux.Handle(web.HealthPattern, web.Health{Version: build, Alerts: alerts, Writable: db.Writable, NDA: db.CurrentNDAID,
+		Look: func() string { return live.Get().Look }})
+	server := &http.Server{
+		Handler: web.Stack(logger, map[string]int64{
+			admin.RestorePath: admin.MaxUpload, admin.CertificatePath: admin.MaxCertificate, admin.MediaPath: admin.MaxMedia, admin.BackgroundPath: admin.MaxMedia,
+		}, mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    16 << 10,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+
+	// The socket of a run that did not end cleanly is in the way of this one.
+	if err := os.Remove(p.socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("socket: %w", err)
+	}
+	listener, err := net.Listen("unix", p.socket)
+	if err != nil {
+		return fmt.Errorf("socket: %w", err)
+	}
+	// The socket's folder lets in the service and Caddy and nobody else; the
+	// socket itself is theirs to read and write.
+	if err := os.Chmod(p.socket, 0o660); err != nil {
+		listener.Close()
+		return fmt.Errorf("socket: %w", err)
+	}
+
+	var work sync.WaitGroup
+	work.Go(func() {
+		sched.Run(ctx, logger, time.Minute, jobs(logger, live, db, backups, alerts, p, adminRoutes.ReadDirectory)...)
+	})
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	logger.Info("serving", slog.String("version", build), slog.String("socket", p.socket),
+		slog.Int64("events", report.Events), slog.String("head", report.Head.Hash))
+
+	// A listener that fails ends the run the same orderly way a signal does.
+	var failed error
+	select {
+	case err := <-served:
+		failed = fmt.Errorf("serve: %w", err)
+		restart()
+	case <-ctx.Done():
+	}
+	// Stop accepting, let the requests in flight finish, and only then let
+	// the deferred Close checkpoint the write-ahead log.
+	logger.Info("shutting down")
+	patience, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := server.Shutdown(patience); err != nil {
+		// What is still in flight after that long is cut off, so that
+		// nothing reads a database that is closed.
+		logger.Warn("requests were still in flight at the stop", slog.String("error", err.Error()))
+		server.Close()
+	}
+	work.Wait()
+	return failed
+}
+
+// jobs is everything the scheduler runs. Each brings its state up to now and
+// is safe to run twice, so all of them run at startup and at every tick.
+func jobs(logger *slog.Logger, live *settings.Live, db *store.Store, backups *backup.Service, alerts *web.Alerts, p paths,
+	readDirectory func(context.Context) (admin.Directory, error)) []sched.Job {
+	var logged time.Time    // when the head of the chain last went to the log
+	var directory time.Time // when Active Directory is read next
+	return []sched.Job{
+		{Name: "close the visits still open at midnight", Run: func(ctx context.Context, now time.Time) error {
+			var errs []error
+			for _, site := range live.Get().Sites {
+				closed, err := db.AutoClose(ctx, site.Code, site.Midnight(now), now)
+				if closed > 0 {
+					logger.InfoContext(ctx, "visits closed at midnight", slog.String("site", site.Code), slog.Int("visits", closed))
+				}
+				errs = append(errs, err)
+			}
+			return errors.Join(errs...)
+		}},
+		{Name: "remove the expected guests whose day has passed", Run: func(ctx context.Context, now time.Time) error {
+			var errs []error
+			for _, site := range live.Get().Sites {
+				removed, err := db.ExpireExpected(ctx, site.Code, site.Midnight(now).Format(time.DateOnly))
+				if removed > 0 {
+					logger.InfoContext(ctx, "expected guests removed after their day", slog.String("site", site.Code), slog.Int("guests", removed))
+				}
+				errs = append(errs, err)
+			}
+			return errors.Join(errs...)
+		}},
+		{Name: "purge the details past the retention period", Run: func(ctx context.Context, now time.Time) error {
+			// Nothing is purged until an Administrator has said after how long.
+			retention := live.Get().Retention
+			if retention == 0 {
+				return nil
+			}
+			purged, err := db.Purge(ctx, now.Add(-retention), now)
+			if purged > 0 {
+				logger.InfoContext(ctx, "visitor details purged", slog.Int("visits", purged))
+			}
+			return err
+		}},
+		{Name: "remove the sessions that ended", Run: func(ctx context.Context, now time.Time) error {
+			return db.ExpireSessions(ctx, now)
+		}},
+		{Name: "say whether an Administrator still has a password it was given", Run: func(ctx context.Context, _ time.Time) error {
+			given, err := db.GivenPasswords(ctx)
+			if err == nil {
+				alerts.Set(web.DefaultPassword, given)
+			}
+			return err
+		}},
+		// Once a day, and an hour after a read that failed: a directory that
+		// is down is not asked every minute.
+		{Name: "read the people of Active Directory", Run: func(ctx context.Context, now time.Time) error {
+			if now.Before(directory) {
+				return nil
+			}
+			directory = now.Add(24 * time.Hour)
+			_, err := readDirectory(ctx)
+			if err != nil {
+				directory = now.Add(time.Hour)
+			}
+			return err
+		}},
+		{Name: "read the outcome of the last update run", Run: func(context.Context, time.Time) error {
+			failed, expiring, err := updateStatus(p.status)
+			alerts.Set(web.UpdateFailed, failed)
+			alerts.Set(web.CertificateExpiring, expiring)
+			return err
+		}},
+		// The alert follows the last backup, scheduled or by hand: a failure
+		// raises it and the next success clears it.
+		{Name: "back up the database when it is due", Run: func(ctx context.Context, now time.Time) error {
+			var err error
+			if backups.Due(now) {
+				err = backups.Run(ctx, now)
+			}
+			alerts.Set(web.BackupFailed, backups.Failed())
+			return err
+		}},
+		{Name: "remove the safety copies past their seven days", Run: func(_ context.Context, now time.Time) error {
+			return db.ExpireSafetyCopies(now)
+		}},
+		// The head of the chain goes to the log at startup and once a day: a
+		// head recorded where the service cannot rewrite it is what later
+		// shows a chain that was rewritten or cut short.
+		{Name: "log the head of the chain", Run: func(ctx context.Context, now time.Time) error {
+			if now.Sub(logged) < 24*time.Hour {
+				return nil
+			}
+			head, err := db.Head(ctx)
+			if err != nil {
+				return err
+			}
+			logger.InfoContext(ctx, "chain head", slog.Int64("event", head.Seq), slog.String("hash", head.Hash))
+			logged = now
+			return nil
+		}},
+	}
+}
+
+// resetFile is the file an operator who is root on the container makes in
+// the data directory to get back in: the next start puts the first account
+// back as a fresh install has it.
+const resetFile = "reset-admin"
+
+// firstUser sees to it that somebody can sign in. A database with no user
+// gets the first account, with the default password that its first sign-in
+// has to change. This is also where the operator's way back in is taken.
+func firstUser(ctx context.Context, logger *slog.Logger, root *os.Root, db *store.Store, passwords auth.Passwords) error {
+	_, err := root.Lstat(resetFile)
+	reset := err == nil
+	users, err := db.Users(ctx)
+	if err != nil || !reset && len(users) > 0 {
+		return err
+	}
+	// Only now is a password hashed, which is slow on purpose: a start that
+	// finds its users pays nothing.
+	password, err := passwords.Hash(auth.DefaultPassword)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if reset {
+		if err := db.ResetFirstUser(ctx, auth.DefaultUser, password, now); err != nil {
+			return fmt.Errorf("reset the first account: %w", err)
+		}
+		if err := root.Remove(resetFile); err != nil {
+			return fmt.Errorf("reset the first account: %w", err)
+		}
+		logger.Warn("the first account was put back to its default password, as the file asked",
+			slog.String("account", auth.DefaultUser), slog.String("file", resetFile))
+		return nil
+	}
+	made, err := db.EnsureFirstUser(ctx, auth.DefaultUser, password, now)
+	if made {
+		logger.Warn("the database had no user: the first account was made, with the default password",
+			slog.String("account", auth.DefaultUser))
+	}
+	return err
+}
+
+// updateStatus reads the file the update run leaves its outcome in:
+// one alert code to a line, for the two alerts that run can raise, and
+// anything else is a note for whoever reads the file. No file means no run
+// has finished yet, which is no alert.
+func updateStatus(path string) (failed, expiring bool, err error) {
+	// Opened inside its folder, so that a link in the path leads nowhere else.
+	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		// A status that cannot be read is not a healthy update.
+		return true, false, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, 64<<10))
+	if err != nil {
+		return true, false, err
+	}
+	for line := range strings.Lines(string(body)) {
+		switch strings.TrimSpace(line) {
+		case web.UpdateFailed:
+			failed = true
+		case web.CertificateExpiring:
+			expiring = true
+		}
+	}
+	return failed, expiring, nil
+}

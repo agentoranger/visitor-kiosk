@@ -1,0 +1,538 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+)
+
+// The errors a handler tells apart.
+var (
+	// ErrNotFound is returned for a visit, kiosk, NDA or session that does
+	// not exist, or no longer counts.
+	ErrNotFound = errors.New("not found")
+	// ErrStaleNDA is returned for a check-in that names an NDA version
+	// which is not the current one: the guest read a text since replaced.
+	ErrStaleNDA = errors.New("the NDA text was replaced")
+	// ErrNotOpen is returned for a check-out of a visit that is not open
+	// today at the kiosk's site.
+	ErrNotOpen = errors.New("the visit is not open")
+	// ErrUndo is returned for an undo that comes too late or from another
+	// kiosk than the one that checked the visit out.
+	ErrUndo = errors.New("the check-out can no longer be undone")
+)
+
+// UndoWindow is how long after a check-out the same kiosk may undo it.
+const UndoWindow = 15 * time.Second
+
+// tx runs fn in one write transaction.
+func (s *Store) tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CheckedIn is the answer to a check-in.
+type CheckedIn struct {
+	At   time.Time
+	Host string
+	// Repeat is true when the visit was already stored: the request was a
+	// retry, and nothing was written.
+	Repeat bool
+}
+
+// CheckIn stores a visit under the id the kiosk chose. The id is the visit's
+// key, so a retry after a dropped connection finds the visit already stored
+// and gets the same answer; it never changes what the first request stored.
+//
+// The detail's salt is made here. ndaVersion is the version the guest was
+// shown, and has to be the current one. expected is the id of the expected
+// guest the form was filled in from, or empty: that row is used now, and is
+// removed in the transaction that stores the visit.
+func (s *Store) CheckIn(ctx context.Context, k Kiosk, d visit.Detail, ndaVersion int64, expected string, now time.Time) (CheckedIn, error) {
+	var result CheckedIn
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var at string
+		var host sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT e.at, d.host FROM event e
+			LEFT JOIN visitor_detail d ON d.visit_id = e.visit_id
+			WHERE e.visit_id = ? AND e.type = 'check_in'`, d.VisitID).Scan(&at, &host)
+		switch {
+		case err == nil:
+			when, err := parseTime(at)
+			if err != nil {
+				return err
+			}
+			result = CheckedIn{At: when, Host: nullText(host), Repeat: true}
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+
+		var current sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT MAX(id) FROM nda_version").Scan(&current); err != nil {
+			return err
+		}
+		if !current.Valid || current.Int64 != ndaVersion {
+			return ErrStaleNDA
+		}
+
+		d.Salt = make([]byte, 16)
+		rand.Read(d.Salt)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO visitor_detail
+			(visit_id, salt, name, company, email, host, purpose, us_person)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			d.VisitID, hex.EncodeToString(d.Salt), d.Name, d.Company, textOrNull(d.Email),
+			d.Host, d.Purpose, d.USPerson); err != nil {
+			return fmt.Errorf("store visit details: %w", err)
+		}
+		ev, err := appendEvent(ctx, tx, visit.Event{
+			VisitID:      d.VisitID,
+			Type:         visit.CheckIn,
+			Site:         k.Site,
+			KioskID:      k.ID,
+			At:           now,
+			NDAVersion:   ndaVersion,
+			DetailDigest: visit.DetailDigest(d),
+		})
+		if err != nil {
+			return err
+		}
+		if expected != "" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM expected_guest WHERE id = ? AND site = ?", expected, k.Site); err != nil {
+				return fmt.Errorf("remove the expected guest: %w", err)
+			}
+		}
+		result = CheckedIn{At: ev.At, Host: d.Host}
+		return nil
+	})
+	return result, err
+}
+
+// OpenVisit is one line of the public check-out list. It holds nothing but
+// what that list may show.
+type OpenVisit struct {
+	ID      string
+	First   string
+	Initial string
+	At      time.Time
+}
+
+// latestEvent is the subquery for a visit's state: its newest event that is
+// not the purge, which says nothing about whether the guest left.
+const latestEvent = `(SELECT MAX(x.seq) FROM event x WHERE x.visit_id = c.visit_id AND x.type <> 'purge')`
+
+// OpenVisits lists the visits that were checked in at the site since the
+// given time (the site's midnight) and are still open, the newest first.
+func (s *Store) OpenVisits(ctx context.Context, site string, since time.Time) ([]OpenVisit, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT c.visit_id, d.name, c.at
+		FROM event c
+		JOIN visitor_detail d ON d.visit_id = c.visit_id
+		JOIN event l ON l.seq = `+latestEvent+`
+		WHERE c.type = 'check_in' AND c.site = ? AND c.at >= ?
+		  AND l.type IN ('check_in', 'check_out_undone')
+		ORDER BY c.seq DESC`, site, formatTime(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []OpenVisit
+	for rows.Next() {
+		var v OpenVisit
+		var name, at string
+		if err := rows.Scan(&v.ID, &name, &at); err != nil {
+			return nil, err
+		}
+		v.First, v.Initial = visit.Label(name)
+		if v.At, err = parseTime(at); err != nil {
+			return nil, err
+		}
+		list = append(list, v)
+	}
+	return list, rows.Err()
+}
+
+// latestIn reads a visit's check-in and its newest event that is not a
+// purge. A visit that was never checked in is ErrNotFound.
+func latestIn(ctx context.Context, tx *sql.Tx, id string) (checkIn, latest visit.Event, err error) {
+	checkIn, err = scanEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM event
+		WHERE visit_id = ? AND type = 'check_in'`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return checkIn, latest, ErrNotFound
+	}
+	if err != nil {
+		return checkIn, latest, err
+	}
+	latest, err = scanEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM event
+		WHERE visit_id = ? AND type <> 'purge' ORDER BY seq DESC LIMIT 1`, id))
+	return checkIn, latest, err
+}
+
+// CheckOut closes a visit that is open at the kiosk's own site and was
+// checked in since the given time (the site's midnight). Anything else is
+// ErrNotOpen, whatever the reason, so that the kiosk learns nothing about
+// visits it may not see.
+func (s *Store) CheckOut(ctx context.Context, k Kiosk, id string, since, now time.Time) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		checkIn, latest, err := latestIn(ctx, tx, id)
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotOpen
+		}
+		if err != nil {
+			return err
+		}
+		if checkIn.Site != k.Site || checkIn.At.Before(since.Truncate(time.Second)) || !latest.Type.Opens() {
+			return ErrNotOpen
+		}
+		_, err = appendEvent(ctx, tx, visit.Event{
+			VisitID: id, Type: visit.CheckOut, Site: k.Site, KioskID: k.ID, At: now,
+		})
+		return err
+	})
+}
+
+// UndoCheckOut reopens a visit, for a wrong tap: only from the kiosk that
+// checked it out, and only within UndoWindow of that check-out.
+func (s *Store) UndoCheckOut(ctx context.Context, k Kiosk, id string, now time.Time) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, latest, err := latestIn(ctx, tx, id)
+		if errors.Is(err, ErrNotFound) {
+			return ErrUndo
+		}
+		if err != nil {
+			return err
+		}
+		if latest.Type != visit.CheckOut || latest.KioskID != k.ID || now.Sub(latest.At) > UndoWindow {
+			return ErrUndo
+		}
+		_, err = appendEvent(ctx, tx, visit.Event{
+			VisitID: id, Type: visit.CheckOutUndone, Site: k.Site, KioskID: k.ID, At: now,
+		})
+		return err
+	})
+}
+
+// StaffCheckOut closes an open visit from the staff pages, for a guest who
+// left without the tablet. The event names no kiosk. A visit that is not
+// open is ErrNotOpen, and one that never was is ErrNotFound: whether the
+// user may see it is the caller's to settle first.
+func (s *Store) StaffCheckOut(ctx context.Context, id string, now time.Time) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		checkIn, latest, err := latestIn(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !latest.Type.Opens() {
+			return ErrNotOpen
+		}
+		_, err = appendEvent(ctx, tx, visit.Event{
+			VisitID: id, Type: visit.StaffCheckOut, Site: checkIn.Site, At: now,
+		})
+		return err
+	})
+}
+
+// AutoClose closes every visit of a site that was checked in before the
+// given time (the site's midnight) and is still open, and returns how many.
+// It is written as "bring the state up to now": run twice, or a day late, it
+// closes what is still open and nothing else.
+func (s *Store) AutoClose(ctx context.Context, site string, before, now time.Time) (int, error) {
+	closed := 0
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		ids, err := queryIDs(ctx, tx, `SELECT c.visit_id FROM event c
+			JOIN event l ON l.seq = `+latestEvent+`
+			WHERE c.type = 'check_in' AND c.site = ? AND c.at < ?
+			  AND l.type IN ('check_in', 'check_out_undone')
+			ORDER BY c.seq`, site, formatTime(before))
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := appendEvent(ctx, tx, visit.Event{
+				VisitID: id, Type: visit.AutoClose, Site: site, At: now,
+			}); err != nil {
+				return err
+			}
+		}
+		closed = len(ids)
+		return nil
+	})
+	return closed, err
+}
+
+// Purge deletes the details of every visit checked in before the given time
+// and appends a purge event for each, in one transaction, and returns how
+// many. The chain stays whole and shows that a record existed and was purged
+// on schedule. The write-ahead log is then emptied, so that the file beside
+// the database does not go on holding the rows as they were: on every
+// call, so that a checkpoint a reader held up is made up for by the next.
+func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
+	purged := 0
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT c.visit_id, c.site FROM event c
+			JOIN visitor_detail d ON d.visit_id = c.visit_id
+			WHERE c.type = 'check_in' AND c.at < ? ORDER BY c.seq`, formatTime(before))
+		if err != nil {
+			return err
+		}
+		type due struct{ id, site string }
+		var list []due
+		for rows.Next() {
+			var v due
+			if err := rows.Scan(&v.id, &v.site); err != nil {
+				rows.Close()
+				return err
+			}
+			list = append(list, v)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, v := range list {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM visitor_detail WHERE visit_id = ?", v.id); err != nil {
+				return err
+			}
+			if _, err := appendEvent(ctx, tx, visit.Event{
+				VisitID: v.id, Type: visit.Purge, Site: v.site, At: now,
+			}); err != nil {
+				return err
+			}
+		}
+		purged = len(list)
+		return nil
+	})
+	if err != nil {
+		return purged, err
+	}
+	// The checkpoint waits for the readers as long as the busy timeout allows,
+	// and says in its answer, not as an error, when one outlasted it.
+	var busy, frames, moved int
+	err = s.write.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &moved)
+	if err == nil && busy != 0 {
+		err = errors.New("a reader held it up")
+	}
+	if err != nil {
+		return purged, fmt.Errorf("checkpoint after the purge: %w", err)
+	}
+	return purged, nil
+}
+
+func queryIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// State is where a visit stands, as the admin pages and the export show it.
+type State string
+
+// The states. A visit closed by the service at midnight, or by staff for a
+// guest who left without the tablet, is never shown as a guest's own
+// check-out, so that the access log stays honest.
+const (
+	StateOpen           State = "open"
+	StateCheckedOut     State = "checked out"
+	StateClosedBySystem State = "closed by the system"
+	StateClosedByStaff  State = "closed by staff"
+)
+
+// Visit is one visit as an admin sees it.
+type Visit struct {
+	ID         string
+	Site       string
+	KioskID    int64
+	NDAVersion int64
+	CheckedIn  time.Time
+	State      State
+	// Ended is when the visit was checked out or closed; zero while open.
+	Ended time.Time
+	// Detail is empty, but for the visit id, once the visit is purged.
+	Detail visit.Detail
+	Purged bool
+}
+
+// Filter narrows a search of visits. Zero fields do not narrow.
+type Filter struct {
+	From time.Time // check-in at or after
+	To   time.Time // check-in before
+	Site string
+	// Sites, when not nil, are the only sites whose visits are returned: a
+	// Host's own. An empty list returns none.
+	Sites []string
+	Query string // part of a name, company or host
+	Limit int
+}
+
+const visitColumns = `c.visit_id, c.site, c.kiosk_id, c.nda_version_id, c.at, l.type, l.at,
+	d.visit_id IS NULL, d.salt, d.name, d.company, d.email, d.host, d.purpose, d.us_person`
+
+const visitFrom = ` FROM event c
+	LEFT JOIN visitor_detail d ON d.visit_id = c.visit_id
+	JOIN event l ON l.seq = ` + latestEvent + `
+	WHERE c.type = 'check_in'`
+
+func scanVisit(row scanner) (Visit, error) {
+	var (
+		v                                Visit
+		kioskID, ndaVersion, us          sql.NullInt64
+		checkedIn, latestType, latestAt  string
+		salt, name, company, email, host sql.NullString
+		purpose                          sql.NullString
+		err                              error
+	)
+	if err := row.Scan(&v.ID, &v.Site, &kioskID, &ndaVersion, &checkedIn, &latestType, &latestAt,
+		&v.Purged, &salt, &name, &company, &email, &host, &purpose, &us); err != nil {
+		return Visit{}, err
+	}
+	v.KioskID = kioskID.Int64
+	v.NDAVersion = ndaVersion.Int64
+	if v.CheckedIn, err = parseTime(checkedIn); err != nil {
+		return Visit{}, err
+	}
+	switch visit.EventType(latestType) {
+	case visit.CheckOut:
+		v.State = StateCheckedOut
+	case visit.StaffCheckOut:
+		v.State = StateClosedByStaff
+	case visit.AutoClose:
+		v.State = StateClosedBySystem
+	default:
+		v.State = StateOpen
+	}
+	if v.State != StateOpen {
+		if v.Ended, err = parseTime(latestAt); err != nil {
+			return Visit{}, err
+		}
+	}
+	v.Detail = visit.Detail{
+		VisitID:  v.ID,
+		Name:     nullText(name),
+		Company:  nullText(company),
+		Email:    nullText(email),
+		Host:     nullText(host),
+		Purpose:  nullText(purpose),
+		USPerson: us.Int64 == 1,
+	}
+	if salt.Valid {
+		if v.Detail.Salt, err = hex.DecodeString(salt.String); err != nil {
+			return Visit{}, fmt.Errorf("visit %s: salt: %w", v.ID, err)
+		}
+	}
+	return v, nil
+}
+
+// Visits searches the visits, the newest first.
+func (s *Store) Visits(ctx context.Context, f Filter) ([]Visit, error) {
+	query := `SELECT ` + visitColumns + visitFrom
+	var args []any
+	if !f.From.IsZero() {
+		query += " AND c.at >= ?"
+		args = append(args, formatTime(f.From))
+	}
+	if !f.To.IsZero() {
+		query += " AND c.at < ?"
+		args = append(args, formatTime(f.To))
+	}
+	if f.Site != "" {
+		query += " AND c.site = ?"
+		args = append(args, f.Site)
+	}
+	if f.Sites != nil {
+		query += " AND c.site IN (" + strings.TrimSuffix(strings.Repeat("?,", len(f.Sites)), ",") + ")"
+		for _, site := range f.Sites {
+			args = append(args, site)
+		}
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		// The guest's text is matched as text: its own % and _ are escaped.
+		like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		query += ` AND (d.name LIKE ? ESCAPE '\' OR d.company LIKE ? ESCAPE '\' OR d.host LIKE ? ESCAPE '\')`
+		args = append(args, like, like, like)
+	}
+	query += " ORDER BY c.seq DESC"
+	if f.Limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, f.Limit)
+	}
+	rows, err := s.read.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []Visit
+	for rows.Next() {
+		v, err := scanVisit(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, v)
+	}
+	return list, rows.Err()
+}
+
+// Record is everything the record view shows of one visit.
+type Record struct {
+	Visit  Visit
+	NDA    NDA
+	Kiosk  string // the kiosk's label
+	Events []visit.Event
+}
+
+// Record returns one visit with its NDA text, its kiosk and all its events.
+func (s *Store) Record(ctx context.Context, id string) (Record, error) {
+	var r Record
+	v, err := scanVisit(s.read.QueryRowContext(ctx,
+		`SELECT `+visitColumns+visitFrom+` AND c.visit_id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.Visit = v
+	if r.NDA, err = s.NDA(ctx, v.NDAVersion); err != nil {
+		return r, err
+	}
+	err = s.read.QueryRowContext(ctx, "SELECT label FROM kiosk WHERE id = ?", v.KioskID).Scan(&r.Kiosk)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return r, err
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT `+eventColumns+` FROM event WHERE visit_id = ? ORDER BY seq`, id)
+	if err != nil {
+		return r, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			return r, err
+		}
+		r.Events = append(r.Events, ev)
+	}
+	return r, rows.Err()
+}

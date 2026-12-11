@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs scripts/check.sh, race tests included, in the lab's builder container
+# against the working tree as it is now.
+set -eu
+# shellcheck source=scripts/lab/lib.sh
+. "$(dirname "$0")/lib.sh"
+# shellcheck source=scripts/lab/builder.sh
+. "$(dirname "$0")/builder.sh"
+
+lab_init
+address=$(lab_builder)
+lab_ssh "$address" 'cd /src && sh scripts/check.sh'

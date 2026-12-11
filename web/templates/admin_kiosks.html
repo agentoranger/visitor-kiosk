@@ -1,0 +1,52 @@
+{{define "content"}}
+{{if .Code}}
+<section class="card code" role="status">
+  <h2>Enroll {{.CodeLabel}} at {{.CodeSite}}</h2>
+  <p>Open the kiosk's address on the tablet and enter this code within 10 minutes. It works once and is not shown again.</p>
+  <p><code class="big">{{.Code}}</code></p>
+</section>
+{{end}}
+
+<section class="card">
+<h2>Register a tablet</h2>
+{{if .Sites}}
+<form method="post" action="/admin/kiosks" class="filters">
+  <label>Site
+    <select name="site" required>
+      {{range .Sites}}<option value="{{.Code}}">{{.Label}}</option>
+      {{end}}
+    </select>
+  </label>
+  <label class="grow">Label <input name="label" required maxlength="50" placeholder="Front lobby"></label>
+  <button class="primary">{{icon "kiosk"}}<span>Make a one-time code</span></button>
+</form>
+{{else}}
+<p class="note">A tablet is registered at a site, and there is none yet. <a href="/admin/sites">Add a site</a> first.</p>
+{{end}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+</section>
+
+<section class="card">
+<h2>Tablets</h2>
+{{if .Rows}}
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Kiosk</th><th>Site</th><th>Label</th><th>State</th><th></th></tr>
+  </thead>
+  <tbody>
+    {{range .Rows}}
+    <tr>
+      <td>{{.ID}}</td><td>{{.Site}}</td><td>{{.Label}}</td><td>{{.State}}</td>
+      <td>{{if .Active}}<form method="post" action="/admin/kiosks/{{.ID}}/revoke"><button class="danger">Revoke</button></form>{{end}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+<p class="note">Revoking ends a tablet's access at once. To replace a tablet, revoke the old one and register the new one: no data moves, because none is on the tablet.</p>
+{{else}}
+<p class="note">No tablet is registered.</p>
+{{end}}
+</section>
+{{end}}

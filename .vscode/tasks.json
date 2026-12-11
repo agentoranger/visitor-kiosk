@@ -1,0 +1,45 @@
+{
+  // The scripts are POSIX sh and run in the shell that Git for Windows brings.
+  "version": "2.0.0",
+  "options": {
+    "shell": {
+      "executable": "C:\\Program Files\\Git\\bin\\sh.exe",
+      "args": ["-c"]
+    }
+  },
+  "tasks": [
+    {
+      "label": "lab: check",
+      "type": "shell",
+      "command": "sh scripts/lab/check",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "lab: e2e",
+      "type": "shell",
+      "command": "sh scripts/lab/e2e",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "lab: reap",
+      "type": "shell",
+      "command": "sh scripts/lab/reap",
+      "problemMatcher": []
+    },
+    {
+      "label": "release",
+      "type": "shell",
+      "command": "sh scripts/release.sh ${input:version}",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "version",
+      "type": "promptString",
+      "description": "The release's tag, as vMAJOR.MINOR.PATCH"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs one Go command in the lab's builder against the working tree and brings
+# back what it changed: the workstation has no Go, and `go mod vendor`,
+# `go get` and `go fmt` have to run somewhere.
+#
+#   scripts/lab/go mod vendor
+#   scripts/lab/go fmt ./...
+set -eu
+# shellcheck source=scripts/lab/lib.sh
+. "$(dirname "$0")/lib.sh"
+# shellcheck source=scripts/lab/builder.sh
+. "$(dirname "$0")/builder.sh"
+
+[ "$#" -gt 0 ] || die "usage: scripts/lab/go <arguments of the go command>"
+
+lab_init
+address=$(lab_builder)
+lab_ssh "$address" "cd /src && find . -type f | sort >/tmp/before && touch /tmp/marker && sleep 1 && go $(quote "$@")"
+
+# What the command removed is removed here, and what it wrote is copied here.
+lab_ssh "$address" 'cd /src && find . -type f | sort >/tmp/after && comm -23 /tmp/before /tmp/after' |
+  while read -r removed; do
+    case $removed in
+    *..*) die "unexpected path from the builder: $removed" ;;
+    esac
+    rm -f "$LAB_ROOT/$removed"
+  done
+lab_ssh "$address" 'cd /src && find . -type f -newer /tmp/marker -print0 | tar --null -T - -cf -' |
+  (cd "$LAB_ROOT" && tar -xf -)

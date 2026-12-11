@@ -1,0 +1,208 @@
+package visit
+
+import (
+	"bytes"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The golden vectors of canonical serialization version 1. The hashes were
+// computed with openssl from the byte strings written out by hand, not with
+// this package, so they check the format and not merely that the code agrees
+// with itself. They never change: a record written today has to verify for
+// as long as it is kept.
+
+const goldenID = "3f2b8c1e-5d4a-4f6b-9a7c-0123456789ab"
+
+func goldenDetail1() Detail {
+	return Detail{
+		VisitID:  goldenID,
+		Salt:     []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+		Name:     "Jane Doe",
+		Company:  "Acme",
+		Host:     "Sam Host",
+		Purpose:  "Meeting",
+		USPerson: true,
+	}
+}
+
+func goldenDetail2() Detail {
+	return Detail{
+		VisitID: goldenID,
+		Salt:    bytes.Repeat([]byte{0xff}, 16),
+		Name:    "Zoë Müller",
+		Email:   "zoe@example.com",
+		Host:    "Sam Host",
+		Purpose: "Site tour",
+	}
+}
+
+const (
+	goldenDigest1 = "0807904d887469c0c68ea6c00a0fe676907e56dd33a8b7f37f57770cfbda9a6f"
+	goldenDigest2 = "85cd397f1901efeb32c634ee52d26078df3f5b6f2a1de687d25a5783bb27f4ac"
+	goldenHash1   = "239b62a5f70f3dcd03204c7cf54f4a9457a913d0ae2f348c2471966171198ec5"
+	goldenHash2   = "0cf0296395b3f266a0990c5742dfd837b878510aefab2f606c670ba185d9667c"
+)
+
+func goldenEvent1() Event {
+	return Event{
+		Seq:          1,
+		VisitID:      goldenID,
+		Type:         CheckIn,
+		Site:         "NYC",
+		KioskID:      2,
+		At:           time.Date(2026, 12, 10, 15, 4, 5, 0, time.UTC),
+		NDAVersion:   3,
+		DetailDigest: goldenDigest1,
+		PrevHash:     GenesisHash,
+		RowHash:      goldenHash1,
+	}
+}
+
+func goldenEvent2() Event {
+	return Event{
+		Seq:          2,
+		Type:         Reset,
+		At:           time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC),
+		ReplacedHead: goldenHash1,
+		PrevHash:     goldenHash1,
+		RowHash:      goldenHash2,
+	}
+}
+
+func TestGoldenBytes(t *testing.T) {
+	want := "v1" +
+		"36:" + goldenID +
+		"32:000102030405060708090a0b0c0d0e0f" +
+		"8:Jane Doe" +
+		"4:Acme" +
+		"-1:" +
+		"8:Sam Host" +
+		"7:Meeting" +
+		"1:1"
+	if got := string(canonicalDetail(goldenDetail1())); got != want {
+		t.Errorf("canonical detail:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestGoldenHashes(t *testing.T) {
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"detail without an email", DetailDigest(goldenDetail1()), goldenDigest1},
+		{"detail with an email and no company", DetailDigest(goldenDetail2()), goldenDigest2},
+		{"check-in event", RowHash(goldenEvent1()), goldenHash1},
+		{"reset event", RowHash(goldenEvent2()), goldenHash2},
+	}
+	for _, tt := range tests {
+		if tt.got != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.name, tt.got, tt.want)
+		}
+	}
+}
+
+func TestTimeIsUTCToTheSecond(t *testing.T) {
+	ev := goldenEvent1()
+	ev.At = time.Date(2026, 12, 10, 10, 4, 5, 987654321, time.FixedZone("EST", -5*60*60))
+	if got := RowHash(ev); got != goldenHash1 {
+		t.Errorf("the same instant in another zone, with a fraction, hashes to %s", got)
+	}
+}
+
+func TestCheckLink(t *testing.T) {
+	first, second := goldenEvent1(), goldenEvent2()
+	if err := CheckLink(0, GenesisHash, first); err != nil {
+		t.Fatalf("first event: %v", err)
+	}
+	if err := CheckLink(first.Seq, first.RowHash, second); err != nil {
+		t.Fatalf("second event: %v", err)
+	}
+
+	broken := []struct {
+		name   string
+		change func(*Event)
+	}{
+		{"a changed field", func(e *Event) { e.Site = "PIT" }},
+		{"a changed time", func(e *Event) { e.At = e.At.Add(time.Second) }},
+		{"a gap in the sequence", func(e *Event) { e.Seq = 3 }},
+		{"another previous hash", func(e *Event) { e.PrevHash = GenesisHash }},
+		{"another row hash", func(e *Event) { e.RowHash = GenesisHash }},
+	}
+	for _, tt := range broken {
+		ev := second
+		tt.change(&ev)
+		if err := CheckLink(first.Seq, first.RowHash, ev); !errors.Is(err, ErrChain) {
+			t.Errorf("%s: got %v, want a chain error", tt.name, err)
+		}
+	}
+}
+
+// decode reads canonical bytes back into their fields. A null is returned
+// as the one string a text field can never be.
+const nullField = "\x00null"
+
+func decode(t testing.TB, b []byte) []string {
+	t.Helper()
+	s, ok := strings.CutPrefix(string(b), "v1")
+	if !ok {
+		t.Fatalf("no version prefix in %q", b)
+	}
+	var fields []string
+	for s != "" {
+		length, rest, ok := strings.Cut(s, ":")
+		if !ok {
+			t.Fatalf("no length in %q", s)
+		}
+		n, err := strconv.Atoi(length)
+		if err != nil {
+			t.Fatalf("length %q: %v", length, err)
+		}
+		if n == -1 {
+			fields = append(fields, nullField)
+			s = rest
+			continue
+		}
+		if n < 0 || n > len(rest) {
+			t.Fatalf("length %d does not fit %q", n, rest)
+		}
+		fields = append(fields, rest[:n])
+		s = rest[n:]
+	}
+	return fields
+}
+
+// FuzzCanonicalDetail checks that the encoding loses nothing: whatever the
+// fields hold, digits and colons included, they read back as they were.
+func FuzzCanonicalDetail(f *testing.F) {
+	f.Add("Jane Doe", "Acme", "", "Sam Host", "Meeting", true)
+	f.Add("1:1", "-1:", "3:abc", "", "v1", false)
+	f.Fuzz(func(t *testing.T, name, company, email, host, purpose string, us bool) {
+		d := Detail{
+			VisitID: goldenID, Salt: []byte{1, 2},
+			Name: name, Company: company, Email: email, Host: host, Purpose: purpose, USPerson: us,
+		}
+		got := decode(t, canonicalDetail(d))
+		wantEmail := email
+		if email == "" {
+			wantEmail = nullField
+		}
+		wantUS := "0"
+		if us {
+			wantUS = "1"
+		}
+		want := []string{goldenID, "0102", name, company, wantEmail, host, purpose, wantUS}
+		if len(got) != len(want) {
+			t.Fatalf("got %d fields, want %d", len(got), len(want))
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("field %d: got %q, want %q", i, got[i], want[i])
+			}
+		}
+	})
+}

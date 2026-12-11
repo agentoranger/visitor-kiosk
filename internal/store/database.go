@@ -1,0 +1,261 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Tuning is the few things about the database an Administrator may set.
+// They trade speed against memory, and in one case against how sure a write
+// is; none changes what the record holds. They take effect when the
+// database is next opened, which is the service's next start.
+//
+// What is not here is not a choice: the write-ahead log, foreign keys, and
+// secure_delete, which the purge depends on to leave nothing of a visitor
+// in a free page.
+type Tuning struct {
+	// Synchronous is how sure a write is before it is answered: FULL (the
+	// default) and EXTRA sync every transaction, NORMAL only at a checkpoint.
+	Synchronous string `json:"synchronous"`
+	// CacheMB is the memory each connection may keep pages in.
+	CacheMB int `json:"cache_mb"`
+	// BusySeconds is how long a statement waits for a lock.
+	BusySeconds int `json:"busy_seconds"`
+	// CheckpointPages is the size of the write-ahead log, in pages, at
+	// which it is written back into the database file.
+	CheckpointPages int `json:"checkpoint_pages"`
+}
+
+// The choices of each.
+var (
+	SynchronousModes = []string{"FULL", "EXTRA", "NORMAL"}
+	CacheSizes       = []int{2, 8, 32, 64}
+	CheckpointSizes  = []int{100, 1000, 4000}
+)
+
+// DefaultTuning is durability over speed, and SQLite's own sizes.
+func DefaultTuning() Tuning {
+	return Tuning{Synchronous: "FULL", CacheMB: 2, BusySeconds: 5, CheckpointPages: 1000}
+}
+
+// Valid says what is wrong with a tuning.
+func (t Tuning) Valid() error {
+	switch {
+	case !slices.Contains(SynchronousModes, t.Synchronous):
+		return Refused("How sure a write is has to be one of FULL, EXTRA and NORMAL.")
+	case !slices.Contains(CacheSizes, t.CacheMB):
+		return Refused("The cache size is not one this page offers.")
+	case t.BusySeconds < 1 || t.BusySeconds > 60:
+		return Refused("The wait for a lock has to be between 1 and 60 seconds.")
+	case !slices.Contains(CheckpointSizes, t.CheckpointPages):
+		return Refused("The checkpoint size is not one this page offers.")
+	}
+	return nil
+}
+
+// tuningFile is beside the database and not in it: it says how this
+// machine opens a database, and a restore brings another machine's record,
+// not its memory.
+const tuningFile = "database.json"
+
+// readTuning returns the stored tuning. None, or one that is not valid, is
+// the defaults: a file nobody could have saved does not keep the database
+// from opening.
+func readTuning(dir fs.FS) Tuning {
+	text, err := fs.ReadFile(dir, tuningFile)
+	if err != nil {
+		return DefaultTuning()
+	}
+	var tuning Tuning
+	if json.Unmarshal(text, &tuning) != nil || tuning.Valid() != nil {
+		return DefaultTuning()
+	}
+	return tuning
+}
+
+// Tuning returns the tuning the database was opened with, and the one that
+// is stored for the next start.
+func (s *Store) Tuning() (open, next Tuning) {
+	return s.tuning, readTuning(s.dir.FS())
+}
+
+// SaveTuning stores a tuning for the next start.
+func (s *Store) SaveTuning(tuning Tuning) error {
+	if err := tuning.Valid(); err != nil {
+		return err
+	}
+	text, err := json.MarshalIndent(tuning, "", "\t")
+	if err != nil {
+		return err
+	}
+	if err := s.dir.WriteFile(tuningFile+".new", append(text, '\n'), 0o600); err != nil {
+		return err
+	}
+	return s.dir.Rename(tuningFile+".new", tuningFile)
+}
+
+// Facts is the database as it is open now.
+type Facts struct {
+	// SQLite is the library's version.
+	SQLite string
+	File   string
+	// Size and Log are the bytes of the database file and its write-ahead
+	// log.
+	Size, Log int64
+	// PageSize is in bytes; Pages and FreePages count pages of the file.
+	PageSize, Pages, FreePages int64
+	Journal                    string
+	Synchronous                string
+	SecureDelete               bool
+	ForeignKeys                bool
+	AutoVacuum                 string
+	// BusyTimeout is in milliseconds. CacheKB is in KiB.
+	BusyTimeout, CacheKB, CheckpointPages int64
+	// Schema is the number of the newest migration the file has had.
+	Schema int64
+	// Options are what the library was compiled with.
+	Options []string
+}
+
+// Free is the share of the file that holds nothing, in bytes.
+func (f Facts) Free() int64 { return f.FreePages * f.PageSize }
+
+// Database reads the facts from the connection that writes, since several
+// of them are that connection's own.
+func (s *Store) Database(ctx context.Context) (Facts, error) {
+	f := Facts{File: s.path}
+	var synchronous, vacuum, secure, foreign, cache int64
+	for query, into := range map[string]any{
+		"SELECT sqlite_version()":   &f.SQLite,
+		"PRAGMA page_size":          &f.PageSize,
+		"PRAGMA page_count":         &f.Pages,
+		"PRAGMA freelist_count":     &f.FreePages,
+		"PRAGMA journal_mode":       &f.Journal,
+		"PRAGMA synchronous":        &synchronous,
+		"PRAGMA secure_delete":      &secure,
+		"PRAGMA foreign_keys":       &foreign,
+		"PRAGMA auto_vacuum":        &vacuum,
+		"PRAGMA busy_timeout":       &f.BusyTimeout,
+		"PRAGMA cache_size":         &cache,
+		"PRAGMA wal_autocheckpoint": &f.CheckpointPages,
+		"PRAGMA user_version":       &f.Schema,
+	} {
+		if err := s.write.QueryRowContext(ctx, query).Scan(into); err != nil {
+			return f, fmt.Errorf("%s: %w", query, err)
+		}
+	}
+	f.Journal = strings.ToUpper(f.Journal)
+	f.Synchronous = word([]string{"OFF", "NORMAL", "FULL", "EXTRA"}, synchronous)
+	f.AutoVacuum = word([]string{"NONE", "FULL", "INCREMENTAL"}, vacuum)
+	f.SecureDelete, f.ForeignKeys = secure == 1, foreign == 1
+	// SQLite answers a size in KiB as a negative number, and one in pages as
+	// a positive one.
+	if f.CacheKB = -cache; cache > 0 {
+		f.CacheKB = cache * f.PageSize / 1024
+	}
+	rows, err := s.write.QueryContext(ctx, "PRAGMA compile_options")
+	if err != nil {
+		return f, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var option string
+		if err := rows.Scan(&option); err != nil {
+			return f, err
+		}
+		f.Options = append(f.Options, option)
+	}
+	base := filepath.Base(s.path)
+	if info, err := s.dir.Stat(base); err == nil {
+		f.Size = info.Size()
+	}
+	if info, err := s.dir.Stat(base + "-wal"); err == nil {
+		f.Log = info.Size()
+	}
+	return f, rows.Err()
+}
+
+func word(words []string, n int64) string {
+	if n < 0 || int(n) >= len(words) {
+		return fmt.Sprint(n)
+	}
+	return words[n]
+}
+
+// The upkeep an Administrator may run by hand. None of it changes what the
+// record holds.
+const (
+	// Checkpoint writes the write-ahead log back into the database file.
+	Checkpoint = "checkpoint"
+	// Optimize lets SQLite refresh what its query planner knows.
+	Optimize = "optimize"
+	// Check has SQLite read every page and index for damage. It is the
+	// file's check; Verify is the record's.
+	Check = "check"
+	// Compact rebuilds the file without its free pages.
+	Compact = "compact"
+)
+
+// Maintain runs one kind of upkeep and says what it did.
+func (s *Store) Maintain(ctx context.Context, action string) (string, error) {
+	switch action {
+	case Checkpoint:
+		var busy, log, done int64
+		if err := s.write.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &done); err != nil {
+			return "", err
+		}
+		if busy != 0 {
+			return "A reader held the write-ahead log, so only part of it was written back. It is safe to try again.", nil
+		}
+		return "The write-ahead log was written back into the database file.", nil
+	case Optimize:
+		if _, err := s.write.ExecContext(ctx, "PRAGMA optimize"); err != nil {
+			return "", err
+		}
+		return "SQLite looked at its tables and refreshed what its query planner needed.", nil
+	case Check:
+		rows, err := s.write.QueryContext(ctx, "PRAGMA integrity_check(20)")
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		var found []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				return "", err
+			}
+			found = append(found, line)
+		}
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		if len(found) == 1 && found[0] == "ok" {
+			return "The database file passed SQLite's check: every page and every index is whole.", nil
+		}
+		return "", Refused("SQLite found damage in the database file: " + strings.Join(found, "; ") + ". Restore the newest snapshot that verifies.")
+	case Compact:
+		before, err := s.Database(ctx)
+		if err != nil {
+			return "", err
+		}
+		if _, err := s.write.ExecContext(ctx, "VACUUM"); err != nil {
+			return "", err
+		}
+		if _, err := s.write.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			return "", err
+		}
+		after, err := s.Database(ctx)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("The file was rebuilt: %d KB before, %d KB now.", before.Size/1024, after.Size/1024), nil
+	}
+	return "", errors.Join(ErrNotFound, errors.New("no such upkeep"))
+}

@@ -1,0 +1,112 @@
+#!/bin/sh
+# Leaves one kiosk running with the working tree's build, for a person to
+# look at in a browser.
+#
+#   scripts/lab/show [--new]
+#
+# The first run makes the container and provisions it with the script an
+# operator runs. Every later run brings the same kiosk to the new build the
+# way a real one gets a release: the tree becomes the next tag of the kiosk's
+# repository, and the kiosk's own update run builds it. Its record, its users
+# and its settings stay as the person left them. --new destroys the kiosk
+# first, for an empty record and the first account.
+#
+# This is the one container besides the builder that stays between runs.
+# `reap` removes it like any other, and the next run makes a new one.
+set -eu
+# shellcheck source=scripts/lab/lib.sh
+. "$(dirname "$0")/lib.sh"
+# shellcheck source=scripts/lab/builder.sh
+. "$(dirname "$0")/builder.sh"
+# shellcheck source=scripts/lab/template.sh
+. "$(dirname "$0")/template.sh"
+
+case ${1:-} in
+'' | --new) ;;
+*) die 'usage: scripts/lab/show [--new]' ;;
+esac
+
+in_kiosk() {
+  lab_ssh "$kiosk" "$@"
+}
+
+in_builder() {
+  lab_ssh "$builder" "cd /src && sh scripts/lab/show-builder.sh $(quote "$@")"
+}
+
+lab_init
+builder=$(lab_builder)
+kiosk_id=
+for id in $(lab_list); do
+  case $(lab_note "$id") in
+  *role=show*)
+    kiosk_id=$id
+    break
+    ;;
+  esac
+done
+if [ -n "$kiosk_id" ] && [ "${1:-}" = --new ]; then
+  (lab_destroy "$kiosk_id")
+  kiosk_id=
+fi
+# The builder holds the kiosk's repository and its authority. A builder that
+# was made after the kiosk has neither, and the kiosk cannot be brought on.
+if [ -n "$kiosk_id" ] && [ "$(lab_ssh "$builder" 'cat /srv/show/kiosk 2>/dev/null || true')" != "$kiosk_id" ]; then
+  say 'the builder does not have the repository of the kept kiosk, which is made anew'
+  (lab_destroy "$kiosk_id")
+  kiosk_id=
+fi
+
+if [ -z "$kiosk_id" ]; then
+  template=$(lab_alpine_template "$builder")
+  # The size the guide suggests.
+  kiosk_id=$(lab_create show "$template" 1024 4 2)
+  kiosk=$(lab_address "$kiosk_id")
+  lab_wait_ssh "$kiosk"
+  # The name the lab's network gives the container is the name in its
+  # certificate and in its address, so a browser needs no hosts entry.
+  name=$(in_kiosk 'hostname -f 2>/dev/null || hostname')
+  in_builder prepare "$kiosk_id" "$builder" "$name"
+  lab_ssh "$builder" 'cd /srv/show && tar -cf - seed' |
+    in_kiosk 'tar -xf - -C /root && mv /root/seed /root/visitor-seed'
+else
+  # A kiosk that the host stopped, after a restart of its own, starts again.
+  api POST "/nodes/$LAB_NODE/lxc/$kiosk_id/status/start" >/dev/null 2>&1 || true
+  kiosk=$(lab_address "$kiosk_id")
+  lab_wait_ssh "$kiosk"
+  name=$(lab_ssh "$builder" 'cat /srv/show/name')
+fi
+
+tag=$(in_builder release)
+(cd "$LAB_ROOT" && tar --owner=0 --group=0 -cf - deploy) | in_kiosk 'rm -rf /root/deploy && tar -xf - -C /root'
+in_kiosk 'sh /root/deploy/provision/provision.sh' >&2
+# A release that cannot start is rolled back by the run itself, and the
+# question below then gets the release before it for an answer.
+in_kiosk '/etc/periodic/daily/visitor-update --now' >&2 || true
+
+# The kiosk is asked the way the person's browser will ask it: from here, by
+# its name, trusting the authority that signed its certificate.
+lab_ssh "$builder" 'cat /srv/show/pki/ca.pem' >"$LAB_STATE/show-ca.pem"
+tries=0
+answer=
+while [ "$tries" -lt 30 ]; do
+  # The lab's authority publishes no revocation list, which the Windows
+  # TLS library that Git's curl uses would otherwise ask for.
+  if answer=$(curl --silent --max-time 10 --ssl-no-revoke --cacert "$LAB_STATE/show-ca.pem" "https://$name/healthz"); then
+    case $answer in
+    *"\"version\":\"$tag-"*) break ;;
+    esac
+  fi
+  tries=$((tries + 1))
+  sleep 2
+done
+case $answer in
+*"\"version\":\"$tag-"*) ;;
+*) die "the kept kiosk at $kiosk does not answer https://$name/healthz as $tag: ${answer:-no answer}" ;;
+esac
+
+say "the kiosk runs $tag: $answer"
+say "  staff:   https://$name/admin/"
+say "  tablet:  https://$name/  (enroll this browser with a code from the Kiosks page)"
+say "  A new kiosk's first account is admin, with the password password, until it chooses its own."
+say "  The certificate is signed by the authority in .lab/show-ca.pem, which the browser does not know."

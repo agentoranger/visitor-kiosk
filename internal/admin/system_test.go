@@ -1,0 +1,467 @@
+package admin
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
+
+	"github.com/agentoranger/visitor-kiosk/internal/certs"
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/system"
+)
+
+// rootAnswers writes what root's run would: its answer to the request as it
+// is now, and the certificate the web server has.
+func (f *fixture) rootAnswers(problem string, served *certs.Bundle) {
+	f.t.Helper()
+	status := system.Status{Serial: f.system.Request().Serial, At: f.now, Problem: problem, Caddy: "v2.11.9", Zone: "America/New_York"}
+	text, err := json.Marshal(status)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.answers, system.StatusFile), text, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	if served != nil {
+		certificate, _, _ := served.PEM()
+		if err := os.WriteFile(filepath.Join(f.answers, system.ServedFile), certificate, 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// offered is the certificate that waits for root's run in the data
+// directory, and whether its key waits with it.
+func (f *fixture) offered() (*x509.Certificate, bool) {
+	f.t.Helper()
+	text, err := os.ReadFile(filepath.Join(f.dir, system.Folder, system.Offered))
+	if err != nil {
+		return nil, false
+	}
+	list, err := certs.ReadChain(text)
+	if err != nil || len(list) == 0 {
+		f.t.Fatalf("what waits is no certificate: %v", err)
+	}
+	return list[0], bytes.Contains(text, []byte("PRIVATE KEY-----"))
+}
+
+// sendFiles posts files and a password to a certificate route.
+func (f *fixture) sendFiles(session map[string]string, password string, files ...[]byte) *httptest.ResponseRecorder {
+	f.t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for _, file := range files {
+		part, err := form.CreateFormFile("file", "upload")
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if _, err := part.Write(file); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := form.WriteField("password", password); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", origin+CertificatePath, &body)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	for name, value := range session {
+		r.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+func TestTheWebServerPage(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+
+	w := f.request("GET", "/admin/web", session, nil)
+	body := w.Body.String()
+	for _, want := range []string{
+		`name="tls" value="1.3" checked`, `name="group" value="x25519mlkem768" checked`, `name="group" value="secp521r1">`,
+		`name="compress" value="zstd" checked`, `You are using <code>visitor.example.com</code> now`, "has not answered yet",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+
+	// A change is stored for root's run, and the page says it waits.
+	form := url.Values{"tls": {"1.2"}, "group": {"x25519", "x25519mlkem768"}, "suite": {"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"}, "http3": {"on"}, "compress": {"gzip"}}
+	w = f.request("POST", "/admin/web", session, form)
+	request := f.system.Request()
+	if w.Code != http.StatusOK || !request.Web.TLS12 || !request.Web.HTTP3 || strings.Join(request.Web.Groups, " ") != "x25519mlkem768 x25519" ||
+		len(request.Web.Suites) != 1 || strings.Join(request.Web.Compress, " ") != "gzip" || request.Serial != 1 {
+		t.Errorf("saved: %d %+v", w.Code, request)
+	}
+	if !strings.Contains(w.Body.String(), "takes the change within a minute") || !strings.Contains(w.Body.String(), "A change is waiting") ||
+		!strings.Contains(f.logs.String(), `"changed":"web server"`) {
+		t.Errorf("the answer: %s", w.Body)
+	}
+	// Root answered: the wait is over, and a refusal is shown in its words.
+	f.rootAnswers("", nil)
+	if body := f.request("GET", "/admin/web", session, nil).Body.String(); strings.Contains(body, "A change is waiting") || !strings.Contains(body, "Caddy v2.11.9") {
+		t.Error("the page after root answered")
+	}
+	f.rootAnswers("The web server does not take that, and was left as it was.", nil)
+	if body := f.request("GET", "/admin/web", session, nil).Body.String(); !strings.Contains(body, "does not take that") {
+		t.Error("root's refusal is not on the page")
+	}
+
+	// What is not one of the lists changes nothing.
+	for want, edit := range map[string]url.Values{
+		"key exchange groups is not one": {"tls": {"1.3"}, "group": {"x25519", "ffdhe2048"}},
+		"At least one key exchange":      {"tls": {"1.3"}},
+		"at least one of its cipher":     {"tls": {"1.2"}, "group": {"x25519"}},
+		"is not a host name":             {"tls": {"1.3"}, "group": {"x25519"}, "names": {"visitor.example.com {\nabort"}},
+		"needs at least one name":        {"tls": {"1.3"}, "group": {"x25519"}, "restrict": {"on"}},
+	} {
+		if w := f.request("POST", "/admin/web", session, edit); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) || f.system.Request().Serial != 1 {
+			t.Errorf("%s: %d", want, w.Code)
+		}
+	}
+
+	// The names: nobody shuts out the browser they are saving from.
+	names := url.Values{"tls": {"1.3"}, "group": {"x25519"}, "names": {"other.example.com, 192.0.2.5"}, "restrict": {"on"}}
+	w = f.request("POST", "/admin/web", session, names)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "You reached this page as visitor.example.com, which is not one of the names") || f.system.Request().Web.Restrict {
+		t.Errorf("names without this one: %d", w.Code)
+	}
+	// Without the restriction the names are only kept.
+	names.Del("restrict")
+	if w := f.request("POST", "/admin/web", session, names); w.Code != http.StatusOK || f.system.Request().Web.Restrict || len(f.system.Request().Web.Names) != 2 {
+		t.Errorf("names kept for later: %d", w.Code)
+	}
+	names.Set("restrict", "on")
+	names.Set("names", "Visitor.Example.com\nother.example.com")
+	bundle, err := certs.SelfSigned([]string{"visitor.example.com"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rootAnswers("", bundle)
+	w = f.request("POST", "/admin/web", session, names)
+	if got := f.system.Request().Web; w.Code != http.StatusOK || !got.Restrict || strings.Join(got.Names, " ") != "visitor.example.com other.example.com" {
+		t.Errorf("the names: %d %+v", w.Code, got)
+	}
+	if !strings.Contains(w.Body.String(), "The certificate does not cover other.example.com") {
+		t.Error("a name the certificate lacks was not pointed out")
+	}
+
+	// And back to what is recommended, in one press.
+	if w := f.request("POST", "/admin/web", session, url.Values{"defaults": {"1"}}); w.Code != http.StatusOK || f.system.Request().Web.Restrict || f.system.Request().Web.TLS12 {
+		t.Errorf("back to the defaults: %d %+v", w.Code, f.system.Request().Web)
+	}
+}
+
+func TestTheCertificatePage(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+
+	if body := f.request("GET", CertificatePath, session, nil).Body.String(); !strings.Contains(body, "is shown here once") || strings.Contains(body, "Issued to") {
+		t.Error("the page before root showed a certificate")
+	}
+	// What is served, as root's run copied it.
+	served, err := certs.SelfSigned([]string{"old.example.com"}, f.now.AddDate(0, 0, -700))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rootAnswers("", served)
+	body := f.request("GET", CertificatePath, session, nil).Body.String()
+	for _, want := range []string{"<dd>old.example.com</dd>", "Itself: it is self-signed", "ECDSA, P-256", "does not hold <code>visitor.example.com</code>", ", 30 days from now"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+
+	// An authority, and a certificate it issued for this name.
+	rootKey, _, _ := certs.Request([]string{"ca.example.com"}, "", certs.KeyECDSA)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Example Root"}, NotBefore: f.now.Add(-time.Hour), NotAfter: f.now.AddDate(5, 0, 0),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, rootKey.Public(), rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, _ := x509.ParseCertificate(der)
+	issue := func(public any, name string) *x509.Certificate {
+		t.Helper()
+		leaf := &x509.Certificate{
+			SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+			NotBefore: f.now.Add(-time.Hour), NotAfter: f.now.AddDate(1, 0, 0), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, authority, public, rootKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, _ := x509.ParseCertificate(der)
+		return cert
+	}
+	asPEM := func(certs ...*x509.Certificate) []byte {
+		var out bytes.Buffer
+		for _, cert := range certs {
+			pem.Encode(&out, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+		}
+		return out.Bytes()
+	}
+	key, _, _ := certs.Request([]string{"visitor.example.com"}, "", certs.KeyECDSA)
+	leaf := issue(key.Public(), "visitor.example.com")
+	keyPEM, _ := certs.KeyPEM(key)
+
+	// As a PFX with a password.
+	pfx, err := pkcs12.Modern.Encode(key, leaf, []*x509.Certificate{authority}, "s3cret pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := f.sendFiles(session, "", pfx); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "protected by a password") {
+		t.Errorf("a PFX without its password: %d", w.Code)
+	}
+	if w := f.sendFiles(session, "wrong", pfx); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "The password does not open the PFX file.") {
+		t.Errorf("a PFX with a wrong password: %d", w.Code)
+	}
+	if got, _ := f.offered(); got != nil {
+		t.Fatal("a refused upload was handed over")
+	}
+	w := f.sendFiles(session, "s3cret pass", pfx)
+	if got, withKey := f.offered(); w.Code != http.StatusOK || got == nil || !got.Equal(leaf) || !withKey || !strings.Contains(w.Body.String(), "checked and handed to the web server") {
+		t.Fatalf("the PFX: %d %s", w.Code, w.Body)
+	}
+	// Neither the password nor the key is in the log or on the page.
+	if strings.Contains(f.logs.String(), "s3cret") || strings.Contains(w.Body.String(), "PRIVATE KEY") || !strings.Contains(f.logs.String(), `"changed":"certificate `) {
+		t.Error("what the upload left in the log and on the page")
+	}
+
+	// As PEM files from Windows, in any order, without the chain: taken, and
+	// told what is missing.
+	crlf := func(text []byte) []byte { return bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n")) }
+	w = f.sendFiles(session, "", crlf(keyPEM), append([]byte("Bag Attributes\r\n    friendlyName: visitor\r\n"), crlf(asPEM(leaf))...))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Example Root, was not uploaded") {
+		t.Errorf("PEM without its chain: %d %s", w.Code, w.Body)
+	}
+
+	// What is not a pair changes nothing.
+	otherKey, _, _ := certs.Request([]string{"x.example.com"}, "", certs.KeyECDSA)
+	otherPEM, _ := certs.KeyPEM(otherKey)
+	os.Remove(filepath.Join(f.dir, system.Folder, system.Offered))
+	for want, files := range map[string][][]byte{
+		"The key does not belong":        {asPEM(leaf), otherPEM},
+		"no key to go with it":           {asPEM(leaf, authority)},
+		"neither PEM":                    {[]byte("see attached")},
+		"Choose the certificate":         nil,
+		"larger than a certificate file": {bytes.Repeat([]byte("A"), certs.MaxFile+1)},
+	} {
+		w := f.sendFiles(session, "", files...)
+		if got, _ := f.offered(); w.Code < 400 || !strings.Contains(w.Body.String(), want) || got != nil {
+			t.Errorf("%s: %d", want, w.Code)
+		}
+	}
+
+	// A self-signed certificate, made here.
+	w = f.request("POST", "/admin/certificate/self", session, url.Values{"names": {"visitor.example.com\n192.0.2.5"}})
+	if got, withKey := f.offered(); w.Code != http.StatusOK || got == nil || !withKey || !certs.Covers(got, "192.0.2.5") || !strings.Contains(w.Body.String(), "A certificate was made here") {
+		t.Errorf("self-signed: %d", w.Code)
+	}
+	if w := f.request("POST", "/admin/certificate/self", session, url.Values{"names": {"not a name!"}}); w.Code != http.StatusBadRequest {
+		t.Errorf("self-signed for no name: %d", w.Code)
+	}
+
+	// A signing request: the key stays, the request is shown and downloads,
+	// and the authority's answer is joined to the key.
+	os.Remove(filepath.Join(f.dir, system.Folder, system.Offered))
+	if w := f.request("GET", "/admin/certificate/request.csr", session, nil); w.Code != http.StatusNotFound {
+		t.Errorf("a download with no request: %d", w.Code)
+	}
+	w = f.request("POST", "/admin/certificate/request", session, url.Values{"names": {"visitor.example.com"}, "organization": {"Example Aerospace"}, "key": {"ecdsa"}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "-----BEGIN CERTIFICATE REQUEST-----") || strings.Contains(w.Body.String(), "PRIVATE KEY") {
+		t.Fatalf("the request: %d", w.Code)
+	}
+	w = f.request("GET", "/admin/certificate/request.csr", session, nil)
+	block, _ := pem.Decode(w.Body.Bytes())
+	if block == nil || w.Header().Get("Content-Disposition") == "" {
+		t.Fatalf("the download: %d %s", w.Code, w.Body)
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil || csr.CheckSignature() != nil || csr.Subject.Organization[0] != "Example Aerospace" {
+		t.Fatalf("the request itself: %v", err)
+	}
+	// Another certificate is not the answer, and the request goes on waiting.
+	if w := f.sendFiles(session, "", asPEM(leaf, authority)); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "was issued for the request this installation made") {
+		t.Errorf("another certificate as the answer: %d", w.Code)
+	}
+	answer := issue(csr.PublicKey, "visitor.example.com")
+	w = f.sendFiles(session, "", asPEM(authority, answer))
+	got, withKey := f.offered()
+	if w.Code != http.StatusOK || got == nil || !got.Equal(answer) || !withKey || !strings.Contains(w.Body.String(), "joined to the key of the signing request") {
+		t.Fatalf("the answer: %d %s", w.Code, w.Body)
+	}
+	if _, _, waiting := f.system.Pending(); waiting {
+		t.Error("the request still waits after its answer")
+	}
+	// A request can be dropped.
+	f.request("POST", "/admin/certificate/request", session, url.Values{"names": {"visitor.example.com"}, "key": {"rsa"}})
+	if _, _, waiting := f.system.Pending(); !waiting {
+		t.Fatal("no request")
+	}
+	if w := f.request("POST", "/admin/certificate/request/remove", session, url.Values{}); w.Code != http.StatusOK {
+		t.Errorf("dropping the request: %d", w.Code)
+	}
+	if _, _, waiting := f.system.Pending(); waiting {
+		t.Error("the request stayed")
+	}
+}
+
+func TestTheUpdatesPage(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	if err := os.WriteFile(filepath.Join(f.answers, system.UpdateFile), []byte("2026-12-10 02:11:40 -0500\nbuilt v1.2.3 in 35 seconds\nv1.2.3 is running\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.rootAnswers("", nil)
+	body := f.request("GET", "/admin/updates", session, nil).Body.String()
+	for _, want := range []string{
+		"<code>" + version + "</code>", `name="automatic" checked`, `<option value="2" selected>2:00 AM</option>`, `name="day" value="sun" checked`,
+		// Noon on Thursday in New York: the next run is that night.
+		"Friday, December 11 at 2:00 AM EST", "<li>v1.2.3 is running</li>", "on the clock of America/New_York",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+
+	w := f.request("POST", "/admin/updates", session, url.Values{"automatic": {"on"}, "hour": {"23"}, "day": {"sat", "sun"}})
+	if got := f.system.Request().Updates; w.Code != http.StatusOK || got.Hour != 23 || strings.Join(got.Days, " ") != "sat sun" ||
+		!strings.Contains(w.Body.String(), "Saturday, December 12 at 11:00 PM EST") {
+		t.Errorf("the schedule: %d %+v", w.Code, got)
+	}
+	for want, form := range map[string]url.Values{
+		"at least one day": {"automatic": {"on"}, "hour": {"2"}},
+		"between 0 and 23": {"automatic": {"on"}, "hour": {"noon"}, "day": {"mon"}},
+		"not a day":        {"automatic": {"on"}, "hour": {"2"}, "day": {"someday"}},
+	} {
+		if w := f.request("POST", "/admin/updates", session, form); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: %d", want, w.Code)
+		}
+	}
+	// Off, and said plainly.
+	w = f.request("POST", "/admin/updates", session, url.Values{"hour": {"2"}, "day": {"mon"}})
+	if w.Code != http.StatusOK || f.system.Request().Updates.Automatic || !strings.Contains(w.Body.String(), "Nothing is updated") || !strings.Contains(w.Body.String(), "None is scheduled") {
+		t.Errorf("turned off: %d", w.Code)
+	}
+
+	// By hand.
+	before := f.system.Request()
+	w = f.request("POST", "/admin/updates/run", session, url.Values{})
+	if after := f.system.Request(); w.Code != http.StatusAccepted || after.UpdateNow != before.Serial+1 || !strings.Contains(f.logs.String(), `"changed":"update now"`) {
+		t.Errorf("update now: %d %+v", w.Code, after)
+	}
+
+	// A run that failed says so.
+	if err := os.WriteFile(filepath.Join(f.answers, system.UpdateFile), []byte("the run did not get past: fetch the repository\nupdate_failed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if body := f.request("GET", "/admin/updates", session, nil).Body.String(); !strings.Contains(body, "It failed.") || strings.Contains(body, "<li>update_failed</li>") {
+		t.Error("a failed run on the page")
+	}
+}
+
+func TestTheDatabasePage(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.checkIn(1, "Jane Doe", "Acme", f.now)
+
+	body := f.request("GET", "/admin/database", session, nil).Body.String()
+	for _, want := range []string{"<dt>Journal</dt><dd>WAL</dd>", "<dt>Synchronous</dt><dd>FULL</dd>", "<dt>Secure delete</dt><dd>On.", "<dt>Wait for a lock</dt><dd>5000 ms</dd>", `value="FULL" checked`, "THREADSAFE"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "Restart the service now") {
+		t.Error("a restart is offered with nothing to take effect")
+	}
+
+	for _, action := range []string{store.Check, store.Checkpoint, store.Optimize, store.Compact} {
+		if w := f.request("POST", "/admin/database/run", session, url.Values{"action": {action}}); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `class="ok"`) {
+			t.Errorf("%s: %d %s", action, w.Code, w.Body)
+		}
+	}
+	if w := f.request("POST", "/admin/database/run", session, url.Values{"action": {"drop"}}); w.Code != http.StatusBadRequest {
+		t.Errorf("an upkeep that is none: %d", w.Code)
+	}
+	// The record is what it was.
+	if report, err := f.store.Verify(t.Context(), nil); err != nil || !report.OK() {
+		t.Errorf("the record after the upkeep: %+v %v", report, err)
+	}
+
+	// A tuning is stored for the next start, and only one of the choices.
+	tuning := url.Values{"synchronous": {"NORMAL"}, "cache": {"32"}, "busy": {"10"}, "checkpoint": {"4000"}}
+	w := f.request("POST", "/admin/database", session, tuning)
+	open, next := f.store.Tuning()
+	if w.Code != http.StatusOK || open != store.DefaultTuning() || next != (store.Tuning{Synchronous: "NORMAL", CacheMB: 32, BusySeconds: 10, CheckpointPages: 4000}) ||
+		!strings.Contains(w.Body.String(), "Restart the service now") {
+		t.Errorf("the tuning: %d %+v", w.Code, next)
+	}
+	for want, edit := range map[string][2]string{
+		"one of FULL, EXTRA and NORMAL": {"synchronous", "OFF"},
+		"cache size":                    {"cache", "4096"},
+		"between 1 and 60":              {"busy", "0"},
+		"checkpoint size":               {"checkpoint", "1"},
+	} {
+		form := url.Values{"synchronous": {"FULL"}, "cache": {"2"}, "busy": {"5"}, "checkpoint": {"1000"}}
+		form.Set(edit[0], edit[1])
+		if w := f.request("POST", "/admin/database", session, form); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: %d", want, w.Code)
+		}
+	}
+	if _, next := f.store.Tuning(); next.CacheMB != 32 {
+		t.Errorf("a refused tuning was stored: %+v", next)
+	}
+
+	// The restart, which is when it takes effect.
+	if w := f.request("POST", "/admin/database/restart", session, url.Values{}); w.Code != http.StatusAccepted || f.restarts != 1 {
+		t.Errorf("the restart: %d, %d restarts", w.Code, f.restarts)
+	}
+	f.store.Close()
+	again, err := store.Open(t.Context(), f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	facts, err := again.Database(t.Context())
+	if err != nil || facts.Synchronous != "NORMAL" || facts.CacheKB != 32000 || facts.BusyTimeout != 10000 || facts.CheckpointPages != 4000 ||
+		!facts.SecureDelete || !facts.ForeignKeys || facts.Journal != "WAL" {
+		t.Errorf("opened again: %+v %v", facts, err)
+	}
+}
+
+func TestAnUploadOfMoreFilesThanACertificateComesIn(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	files := make([][]byte, maxCertificateFiles+1)
+	for i := range files {
+		files[i] = []byte("not a certificate")
+	}
+	w := f.sendFiles(session, "", files...)
+	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "8 files at most") {
+		t.Errorf("nine files: %d", w.Code)
+	}
+}

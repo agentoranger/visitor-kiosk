@@ -1,0 +1,204 @@
+package admin
+
+import (
+	"bytes"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/agentoranger/visitor-kiosk/internal/media"
+	"github.com/agentoranger/visitor-kiosk/internal/settings"
+)
+
+// sendMedia uploads a file to a place as the Appearance page's form does.
+func (f *fixture) sendMedia(session map[string]string, slot string, file []byte) *httptest.ResponseRecorder {
+	f.t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("slot", slot); err != nil {
+		f.t.Fatal(err)
+	}
+	part, err := form.CreateFormFile("file", "upload.exe")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := part.Write(file); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", origin+MediaPath, &body)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	for name, value := range session {
+		r.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+// sendBackground sends the background's one form: the choice and, where
+// file is not nil, a file in its field, which is otherwise left empty.
+func (f *fixture) sendBackground(session map[string]string, mode, color string, file []byte) *httptest.ResponseRecorder {
+	f.t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range map[string]string{"background": mode, "color": color} {
+		if err := form.WriteField(name, value); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	name := ""
+	if file != nil {
+		name = "background.bin"
+	}
+	part, err := form.CreateFormFile("file", name)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := part.Write(file); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", origin+BackgroundPath, &body)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	for name, value := range session {
+		r.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+const testLogo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#C00"/></svg>`
+
+func TestTheTabletsFirstPageFromTheAppearancePage(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	page := f.request("GET", "/admin/appearance", session, nil).Body.String()
+	for _, want := range []string{`action="/admin/appearance/welcome"`, `name="welcome" value=""`, `<h2>Logo</h2>`, `<h2>Logo on dark</h2>`, `<h2>Background</h2>`,
+		`action="/admin/appearance/background" enctype="multipart/form-data"`, `value="none" checked`, `accept=".png,.svg,.gif"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if strings.Contains(page, `class="media`) || strings.Contains(page, "/appearance/media/remove") {
+		t.Error("the page shows a file where there is none")
+	}
+	look := f.settings.Get().Look
+
+	// A welcome message is set, shown again, and unset.
+	w := f.request("POST", "/admin/appearance/welcome", session, url.Values{"welcome": {"  Good to   see you. "}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `name="welcome" value="Good to see you."`) || f.settings.Get().Welcome != "Good to see you." {
+		t.Errorf("a welcome message: %d %q", w.Code, f.settings.Get().Welcome)
+	}
+	if f.settings.Get().Look == look {
+		t.Error("the tablets are not told of the welcome message")
+	}
+	if w := f.request("POST", "/admin/appearance/welcome", session, url.Values{"welcome": {strings.Repeat("a", 201)}}); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "200 characters at most") {
+		t.Errorf("a welcome message that is too long: %d", w.Code)
+	}
+	w = f.request("POST", "/admin/appearance/welcome", session, url.Values{"welcome": {" "}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "There is no welcome message now.") || f.settings.Get().Welcome != "" {
+		t.Errorf("no welcome message: %d %q", w.Code, f.settings.Get().Welcome)
+	}
+
+	// A logo is kept whatever the browser called it, shown on the page,
+	// and served as an image that can run nothing.
+	look = f.settings.Get().Look
+	w = f.sendMedia(session, media.Logo, []byte(testLogo))
+	body := w.Body.String()
+	address := regexp.MustCompile(`<img src="(/media/logo-[0-9a-f]{16}\.svg)"`).FindStringSubmatch(body)
+	if w.Code != http.StatusOK || address == nil || !strings.Contains(body, "The file was checked and is in use.") || !strings.Contains(body, "xml, 1 KB") {
+		t.Fatalf("a logo: %d %s", w.Code, body)
+	}
+	if f.settings.Get().Look == look || f.settings.Get().Media.Logo.URL() != address[1] {
+		t.Error("the tablets are not told of the logo")
+	}
+	served := f.request("GET", address[1], nil, nil)
+	if served.Code != http.StatusOK || served.Body.String() != testLogo || served.Header().Get("Content-Type") != "image/svg+xml" ||
+		!strings.Contains(served.Header().Get("Content-Security-Policy"), "sandbox") || served.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("the logo as it is served: %d %v", served.Code, served.Header())
+	}
+	if !strings.Contains(f.logs.String(), `"changed":"media logo"`) {
+		t.Errorf("the change was not logged: %s", f.logs)
+	}
+
+	// What is not a logo, and a place that is none, change nothing.
+	for _, test := range []struct {
+		slot, want string
+		file       []byte
+	}{
+		{media.Logo, "A logo is a PNG, an SVG or a GIF file.", []byte("MZ, not a picture")},
+		{media.LogoDark, "The file is XML, but not an SVG.", []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`)},
+		{media.Background, "A background is a PNG, JPEG or GIF picture", []byte(testLogo)},
+		{"../logo", "There is no such place for a file.", []byte(testLogo)},
+		{media.Logo, "Choose a file to upload.", nil},
+	} {
+		w := f.sendMedia(session, test.slot, test.file)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), test.want) {
+			t.Errorf("%s: %d", test.want, w.Code)
+		}
+	}
+	if now := f.settings.Get().Media; now.Logo.URL() != address[1] || now.LogoDark.URL() != "" || now.Background.URL() != "" {
+		t.Errorf("a refused file was kept: %+v", now)
+	}
+
+	// The background has one form and one button: a file that is chosen in
+	// it is kept and shown whatever the choice beside it says, and the
+	// page then plays a video.
+	video := append([]byte("\x1a\x45\xdf\xa3\x9fB\x82\x84webm"), make([]byte, 100)...)
+	w = f.sendBackground(session, "none", "#000000", video)
+	if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, `<video src="/media/background-`) || !strings.Contains(body, "is the background now") ||
+		strings.Count(body, "<button") != strings.Count(page, "<button")+1 || f.settings.Get().Background != settings.BackgroundMedia {
+		t.Errorf("a video: %d", w.Code)
+	}
+	// Without a file the same form saves the choice, and the file stays.
+	if w := f.sendBackground(session, "none", "", nil); w.Code != http.StatusOK || f.settings.Get().Background != settings.BackgroundNone || !f.settings.Get().Media.Background.Video {
+		t.Errorf("no background, by the form: %d", w.Code)
+	}
+	if w := f.sendBackground(session, "media", "", nil); w.Code != http.StatusOK || f.settings.Get().Background != settings.BackgroundMedia {
+		t.Errorf("the file again, by the form: %d", w.Code)
+	}
+	// More than the route lets through is said in words.
+	if w := f.sendBackground(session, "media", "", make([]byte, 3<<20)); w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "larger than 64 MB") {
+		t.Errorf("an upload over the limit: %d", w.Code)
+	}
+
+	// The background is a choice of three, and the upload chose the file.
+	if now := f.settings.Get(); now.Background != settings.BackgroundMedia {
+		t.Errorf("after the upload the background is %q", now.Background)
+	}
+	w = f.request("POST", "/admin/appearance/background", session, url.Values{"background": {"color"}, "color": {"#3355aa"}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="color" checked> A solid colour <input type="color" name="color" value="#3355AA"`) ||
+		f.settings.Get().Background != settings.BackgroundColor {
+		t.Errorf("a colour as the background: %d", w.Code)
+	}
+	for _, form := range []url.Values{{"background": {"color"}, "color": {"red;}"}}, {"background": {"plaid"}}, {}} {
+		if w := f.request("POST", "/admin/appearance/background", session, form); w.Code != http.StatusBadRequest || f.settings.Get().Backdrop != "#3355AA" {
+			t.Errorf("the background %v: %d", form, w.Code)
+		}
+	}
+	if w := f.request("POST", "/admin/appearance/background", session, url.Values{"background": {"media"}}); w.Code != http.StatusOK || f.settings.Get().Background != settings.BackgroundMedia {
+		t.Errorf("the file as the background again: %d", w.Code)
+	}
+
+	// Removed, the logo is gone from the page and from its address.
+	w = f.request("POST", "/admin/appearance/media/remove", session, url.Values{"slot": {media.Logo}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "The file was removed.") || strings.Contains(w.Body.String(), address[1]) {
+		t.Errorf("removing the logo: %d", w.Code)
+	}
+	if f.request("GET", address[1], nil, nil).Code != http.StatusNotFound || !f.settings.Get().Media.Background.Video {
+		t.Error("the logo is still served, or the background went with it")
+	}
+}

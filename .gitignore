@@ -1,0 +1,46 @@
+# Build output
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+*.apk
+
+# Go (vendor/ is committed: the container builds from it)
+go.work
+go.work.sum
+
+# Data that belongs to a running kiosk, never to the repository
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+/data/
+
+# Secrets and signing keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.rsa
+*.rsa.pub
+
+# Editors and operating systems
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# The lab harness's own state: its SSH key
+.lab/
+
+# Claude Code: a computer's own settings stay on it
+.claude/settings.local.json
+.claude/worktrees/

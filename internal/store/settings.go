@@ -1,0 +1,155 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// Site is a site as it is stored: the zone by its name.
+type Site struct {
+	Code string
+	Name string
+	Zone string
+}
+
+// ErrInUse is the answer for something that cannot go while something else
+// still needs it.
+var ErrInUse = errors.New("in use")
+
+// Sites returns the sites in their order: the order they were added in.
+// Sites returns the sites in the order they were added.
+func (s *Store) Sites(ctx context.Context) ([]Site, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT code, name, zone FROM site ORDER BY position, code`)
+	if err != nil {
+		return nil, fmt.Errorf("sites: %w", err)
+	}
+	defer rows.Close()
+	var list []Site
+	for rows.Next() {
+		var site Site
+		if err := rows.Scan(&site.Code, &site.Name, &site.Zone); err != nil {
+			return nil, fmt.Errorf("sites: %w", err)
+		}
+		list = append(list, site)
+	}
+	return list, rows.Err()
+}
+
+// PutSite adds a site after the ones there are, or gives the site of that
+// code its new name and zone and leaves its place as it is.
+func (s *Store) PutSite(ctx context.Context, site Site) error {
+	_, err := s.write.ExecContext(ctx, `
+		INSERT INTO site (code, name, zone, position)
+		VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM site))
+		ON CONFLICT (code) DO UPDATE SET name = excluded.name, zone = excluded.zone`,
+		site.Code, site.Name, site.Zone)
+	if err != nil {
+		return fmt.Errorf("put site: %w", err)
+	}
+	return nil
+}
+
+// RemoveSite removes a site and what was only ever about its future: the
+// Hosts' assignment to it, its expected guests and the names its tablet
+// suggests. Its visits stay in the record under its code. A site that a
+// tablet is still registered at is ErrInUse: the tablet is revoked first.
+func (s *Store) RemoveSite(ctx context.Context, code string) error {
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("remove site: %w", err)
+	}
+	defer tx.Rollback()
+	var tablets int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM kiosk WHERE site = ? AND revoked_at IS NULL`, code).Scan(&tablets); err != nil {
+		return fmt.Errorf("remove site: %w", err)
+	}
+	if tablets > 0 {
+		return ErrInUse
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM site WHERE code = ?`, code)
+	if err != nil {
+		return fmt.Errorf("remove site: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	for _, table := range []string{"user_site", "expected_guest", "directory_person"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE site = ?`, code); err != nil {
+			return fmt.Errorf("remove site: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("remove site: %w", err)
+	}
+	return nil
+}
+
+// Settings returns every setting that has a value.
+func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
+	return readSettings(ctx, s.read)
+}
+
+func readSettings(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT key, value FROM setting`)
+	if err != nil {
+		return nil, fmt.Errorf("settings: %w", err)
+	}
+	defer rows.Close()
+	settings := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("settings: %w", err)
+		}
+		settings[key] = value
+	}
+	return settings, rows.Err()
+}
+
+// PutSettings stores the given settings, all of them or none. An empty
+// value removes the setting: it is undecided again.
+func (s *Store) PutSettings(ctx context.Context, settings map[string]string) error {
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("put settings: %w", err)
+	}
+	defer tx.Rollback()
+	for key, value := range settings {
+		if value == "" {
+			_, err = tx.ExecContext(ctx, `DELETE FROM setting WHERE key = ?`, key)
+		} else {
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO setting (key, value) VALUES (?, ?)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+		}
+		if err != nil {
+			return fmt.Errorf("put settings: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("put settings: %w", err)
+	}
+	return nil
+}
+
+// carrySettings copies the sites and the settings into a database that was
+// just made: a reset clears the record and the people, and leaves the
+// installation set up as it was.
+func (s *Store) carrySettings(ctx context.Context, fresh *Store) error {
+	sites, err := s.Sites(ctx)
+	if err != nil {
+		return err
+	}
+	for _, site := range sites {
+		if err := fresh.PutSite(ctx, site); err != nil {
+			return err
+		}
+	}
+	settings, err := s.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	return fresh.PutSettings(ctx, settings)
+}

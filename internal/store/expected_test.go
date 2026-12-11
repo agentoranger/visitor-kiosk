@@ -1,0 +1,161 @@
+package store
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+)
+
+func TestExpectedGuests(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	const today, tomorrow, yesterday = "2026-12-10", "2026-12-11", "2026-12-09"
+	expect := func(site, day, name string) Expected {
+		t.Helper()
+		e, err := f.Expect(ctx, Expected{Site: site, Day: day, Name: name, Company: "Acme", Host: "Sam Host", Purpose: "Meeting", EnteredBy: "The here"}, t0)
+		if err != nil || !ValidExpectedID(e.ID) {
+			t.Fatalf("expect %s: %+v, %v", name, e, err)
+		}
+		return e
+	}
+	names := func(list []Expected, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := ""
+		for _, e := range list {
+			text += e.Name + "; "
+		}
+		return text
+	}
+	ada := expect("NYC", today, "Ada Lovelace")
+	expect("NYC", tomorrow, "Tom Morrow")
+	expect("NYC", yesterday, "Yes Terday")
+	other := expect("STL", today, "Other Site")
+	zed := expect("NYC", today, "aaron Zed")
+
+	// The tablet's list is its site's and its day's, by name whatever the case.
+	if got := names(f.ExpectedOn(ctx, "NYC", today)); got != "aaron Zed; Ada Lovelace; " {
+		t.Errorf("expected at NYC today: %s", got)
+	}
+	// The staff list is every site's, a Host's sites', or nobody's.
+	if got := names(f.ExpectedGuests(ctx, nil)); got != "Yes Terday; aaron Zed; Ada Lovelace; Other Site; Tom Morrow; " {
+		t.Errorf("everyone expected: %s", got)
+	}
+	if got := names(f.ExpectedGuests(ctx, []string{"STL"})); got != "Other Site; " {
+		t.Errorf("expected at STL: %s", got)
+	}
+	if got := names(f.ExpectedGuests(ctx, []string{})); got != "" {
+		t.Errorf("expected at no site: %s", got)
+	}
+	if got, err := f.ExpectedGuest(ctx, ada.ID); err != nil || got.Name != "Ada Lovelace" || got.Site != "NYC" || got.Day != today || got.EnteredBy != "The here" || !got.EnteredAt.Equal(t0) {
+		t.Errorf("one guest: %+v, %v, want %+v", got, err, ada)
+	}
+
+	// The check-in that names an expected guest removes it.
+	if _, err := f.CheckIn(ctx, f.kiosk, detail(1, "Ada Lovelace"), f.nda.ID, ada.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ExpectedGuest(ctx, ada.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the guest who checked in is still expected: %v", err)
+	}
+	// A tablet removes no guest of another site, a refused check-in removes
+	// none, and neither does the retry of a check-in that is stored.
+	if _, err := f.CheckIn(ctx, f.kiosk, detail(2, "Mallory"), f.nda.ID, other.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CheckIn(ctx, f.kiosk, detail(3, "Aaron Zed"), f.nda.ID+1, zed.ID, t0); !errors.Is(err, ErrStaleNDA) {
+		t.Fatalf("a check-in under another text: %v", err)
+	}
+	if again, err := f.CheckIn(ctx, f.kiosk, detail(1, "Ada Lovelace"), f.nda.ID, zed.ID, t0); err != nil || !again.Repeat {
+		t.Fatalf("the retry: %+v, %v", again, err)
+	}
+	if got := names(f.ExpectedGuests(ctx, nil)); got != "Yes Terday; aaron Zed; Other Site; Tom Morrow; " {
+		t.Errorf("still expected: %s", got)
+	}
+
+	if err := f.RemoveExpected(ctx, zed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveExpected(ctx, zed.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a guest removed twice: %v", err)
+	}
+
+	// After midnight the guests of the days before are gone, at that site,
+	// and the job run again finds nothing.
+	if n, err := f.ExpireExpected(ctx, "NYC", today); err != nil || n != 1 {
+		t.Errorf("expired: %d, %v", n, err)
+	}
+	if n, err := f.ExpireExpected(ctx, "NYC", today); err != nil || n != 0 {
+		t.Errorf("expired again: %d, %v", n, err)
+	}
+	if got := names(f.ExpectedGuests(ctx, nil)); got != "Other Site; Tom Morrow; " {
+		t.Errorf("after midnight: %s", got)
+	}
+
+	// None of it is in the chain: the record holds the two check-ins.
+	if report := f.verify(t, nil); !report.OK() || report.Events != 2 {
+		t.Errorf("the record: %+v", report)
+	}
+}
+
+func TestValidExpectedID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ": true,
+		"22334455667722334455667722": true,
+		"":                           false,
+		"ABCDEFGHIJKLMNOPQRSTUVWXY":  false,
+		"abcdefghijklmnopqrstuvwxyz": false,
+		"ABCDEFGHIJKLMNOPQRSTUVWXY1": false,
+		"ABCDEFGHIJKLMNOPQRSTUVWX/.": false,
+	} {
+		if ValidExpectedID(id) != want {
+			t.Errorf("%q: %v", id, !want)
+		}
+	}
+}
+
+func TestStaffCheckOut(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Jane Doe", t0)
+	left := t0.Add(time.Hour)
+
+	if err := f.StaffCheckOut(ctx, id(2), left); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a visit that never was: %v", err)
+	}
+	if err := f.StaffCheckOut(ctx, id(1), left); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.StaffCheckOut(ctx, id(1), left); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("a visit closed twice: %v", err)
+	}
+
+	rec, err := f.Record(ctx, id(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Visit.State != StateClosedByStaff || !rec.Visit.Ended.Equal(left) {
+		t.Errorf("the visit: %s, ended %s", rec.Visit.State, rec.Visit.Ended)
+	}
+	if last := rec.Events[len(rec.Events)-1]; len(rec.Events) != 2 || last.Type != visit.StaffCheckOut || last.KioskID != 0 || last.Site != "NYC" {
+		t.Errorf("the events: %+v", rec.Events)
+	}
+	// It is closed for the tablet too: not on its list, and not to be undone
+	// there. Midnight finds nothing left to close.
+	if list, err := f.OpenVisits(ctx, "NYC", midnight); err != nil || len(list) != 0 {
+		t.Errorf("the open list: %+v, %v", list, err)
+	}
+	if err := f.UndoCheckOut(ctx, f.kiosk, id(1), left.Add(time.Second)); !errors.Is(err, ErrUndo) {
+		t.Errorf("the tablet undid a staff check-out: %v", err)
+	}
+	if closed, err := f.AutoClose(ctx, "NYC", midnight.Add(24*time.Hour), midnight.Add(24*time.Hour)); err != nil || closed != 0 {
+		t.Errorf("closed at midnight: %d, %v", closed, err)
+	}
+	if report := f.verify(t, nil); !report.OK() || report.Events != 2 {
+		t.Errorf("the record: %+v", report)
+	}
+}

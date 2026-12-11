@@ -1,0 +1,248 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+)
+
+// Head is the end of the chain: the last event's sequence number and hash.
+// A head recorded somewhere the service cannot rewrite (the log, a printed
+// record) is what later shows a chain that was rewritten or cut short.
+type Head struct {
+	Seq  int64
+	Hash string
+}
+
+const eventColumns = `seq, visit_id, type, site, kiosk_id, at, nda_version_id,
+	detail_digest, replaced_head, prev_hash, row_hash`
+
+// scanner is the part of *sql.Row and *sql.Rows that scanEvent needs.
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanEvent(row scanner) (visit.Event, error) {
+	var (
+		ev                          visit.Event
+		visitID, site, digest, head sql.NullString
+		kioskID, ndaVersion         sql.NullInt64
+		kind, at                    string
+	)
+	if err := row.Scan(&ev.Seq, &visitID, &kind, &site, &kioskID, &at, &ndaVersion,
+		&digest, &head, &ev.PrevHash, &ev.RowHash); err != nil {
+		return visit.Event{}, err
+	}
+	ev.VisitID = nullText(visitID)
+	ev.Type = visit.EventType(kind)
+	ev.Site = nullText(site)
+	ev.KioskID = kioskID.Int64
+	ev.NDAVersion = ndaVersion.Int64
+	ev.DetailDigest = nullText(digest)
+	ev.ReplacedHead = nullText(head)
+	when, err := parseTime(at)
+	if err != nil {
+		return visit.Event{}, fmt.Errorf("event %d: %w", ev.Seq, err)
+	}
+	ev.At = when
+	return ev, nil
+}
+
+// headIn reads the chain's head inside a transaction. An empty log has the
+// head zero and the genesis hash.
+func headIn(ctx context.Context, q queryer) (Head, error) {
+	h := Head{Hash: visit.GenesisHash}
+	err := q.QueryRowContext(ctx, "SELECT seq, row_hash FROM event ORDER BY seq DESC LIMIT 1").Scan(&h.Seq, &h.Hash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Head{}, fmt.Errorf("read chain head: %w", err)
+	}
+	return h, nil
+}
+
+// queryer is what *sql.DB and *sql.Tx share.
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// Head returns the chain's head.
+func (s *Store) Head(ctx context.Context) (Head, error) {
+	return headIn(ctx, s.read)
+}
+
+// appendEvent adds an event to the end of the chain: it gives the event the
+// next sequence number, the head's hash as its previous hash, and its own
+// hash. Every write of an event goes through here, inside the caller's
+// transaction, and the single writer connection keeps two appends apart.
+func appendEvent(ctx context.Context, tx *sql.Tx, ev visit.Event) (visit.Event, error) {
+	head, err := headIn(ctx, tx)
+	if err != nil {
+		return visit.Event{}, err
+	}
+	ev.Seq = head.Seq + 1
+	ev.PrevHash = head.Hash
+	ev.RowHash = visit.RowHash(ev)
+	_, err = tx.ExecContext(ctx, `INSERT INTO event (`+eventColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.Seq, textOrNull(ev.VisitID), string(ev.Type), textOrNull(ev.Site), intOrNull(ev.KioskID),
+		formatTime(ev.At), intOrNull(ev.NDAVersion), textOrNull(ev.DetailDigest),
+		textOrNull(ev.ReplacedHead), ev.PrevHash, ev.RowHash)
+	if err != nil {
+		return visit.Event{}, fmt.Errorf("append %s event: %w", ev.Type, err)
+	}
+	return ev, nil
+}
+
+// Report is what Verify found.
+type Report struct {
+	Events int64
+	Head   Head
+	// Problems is empty when the record is whole. It holds the first few
+	// problems in words an admin can read; Total counts them all.
+	Problems []string
+	Total    int
+	// Recorded is set when Verify was given a recorded head: whether the
+	// chain still contains it.
+	Recorded *bool
+}
+
+// OK reports whether the record is whole.
+func (r Report) OK() bool {
+	return r.Total == 0
+}
+
+// maxProblems is how many problems a report spells out.
+const maxProblems = 20
+
+func (r *Report) problem(format string, args ...any) {
+	r.Total++
+	if len(r.Problems) < maxProblems {
+		r.Problems = append(r.Problems, fmt.Sprintf(format, args...))
+	}
+}
+
+// Verify checks the whole record: every link of the chain, the digest of
+// every detail row that still exists against its check-in event, and that
+// every visit without a detail row has a purge event. Given a recorded head,
+// it also says whether the chain still contains it, which is what detects a
+// chain that was rewritten or cut short after the head was recorded.
+//
+// An error means Verify could not read the database, not that the record is
+// broken: that is in the report.
+func (s *Store) Verify(ctx context.Context, recorded *Head) (Report, error) {
+	return verify(ctx, s.read, recorded)
+}
+
+// verify is Verify on any open database: the service's own, or a file that
+// was uploaded for a restore.
+func verify(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
+	var report Report
+
+	// One read transaction, so that a check-in during the walk cannot make
+	// the events and the details disagree.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return report, err
+	}
+	defer tx.Rollback()
+
+	digests := map[string]string{} // visit id to its check-in's detail digest
+	purged := map[string]bool{}
+	found := false
+
+	rows, err := tx.QueryContext(ctx, `SELECT `+eventColumns+` FROM event ORDER BY seq`)
+	if err != nil {
+		return report, err
+	}
+	defer rows.Close()
+	head := Head{Hash: visit.GenesisHash}
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			return report, err
+		}
+		if err := visit.CheckLink(head.Seq, head.Hash, ev); err != nil {
+			report.problem("%v", err)
+		}
+		head = Head{Seq: ev.Seq, Hash: ev.RowHash}
+		report.Events++
+		if recorded != nil && ev.Seq == recorded.Seq && ev.RowHash == recorded.Hash {
+			found = true
+		}
+		switch ev.Type {
+		case visit.CheckIn:
+			digests[ev.VisitID] = ev.DetailDigest
+		case visit.Purge:
+			purged[ev.VisitID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return report, err
+	}
+	report.Head = head
+	if recorded != nil {
+		report.Recorded = &found
+		if !found {
+			report.problem("the chain does not contain the recorded head %d %s", recorded.Seq, recorded.Hash)
+		}
+	}
+
+	details, err := tx.QueryContext(ctx, `SELECT visit_id, salt, name, company, email, host, purpose, us_person
+		FROM visitor_detail`)
+	if err != nil {
+		return report, err
+	}
+	defer details.Close()
+	present := map[string]bool{}
+	for details.Next() {
+		d, err := scanDetail(details)
+		if err != nil {
+			return report, err
+		}
+		present[d.VisitID] = true
+		switch digest, ok := digests[d.VisitID]; {
+		case !ok:
+			report.problem("visit %s has details and no check-in event", d.VisitID)
+		case digest != visit.DetailDigest(d):
+			report.problem("the details of visit %s were changed after check-in", d.VisitID)
+		case purged[d.VisitID]:
+			report.problem("visit %s has a purge event and still has details", d.VisitID)
+		}
+	}
+	if err := details.Err(); err != nil {
+		return report, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(digests)) {
+		if !present[id] && !purged[id] {
+			report.problem("the details of visit %s are gone and no purge event says why", id)
+		}
+	}
+	return report, nil
+}
+
+// scanDetail reads one visitor_detail row.
+func scanDetail(row scanner) (visit.Detail, error) {
+	var (
+		d     visit.Detail
+		salt  string
+		email sql.NullString
+		us    int64
+	)
+	if err := row.Scan(&d.VisitID, &salt, &d.Name, &d.Company, &email, &d.Host, &d.Purpose, &us); err != nil {
+		return visit.Detail{}, err
+	}
+	raw, err := hex.DecodeString(salt)
+	if err != nil {
+		return visit.Detail{}, fmt.Errorf("visit %s: salt: %w", d.VisitID, err)
+	}
+	d.Salt = raw
+	d.Email = nullText(email)
+	d.USPerson = us == 1
+	return d, nil
+}

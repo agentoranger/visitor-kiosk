@@ -1,0 +1,48 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+{{template "answer" .Answer}}
+
+<div class="columns">
+<section class="card">
+<h2>What is running</h2>
+<dl>
+  <dt>Release</dt><dd><code>{{.Version}}</code></dd>
+  <dt>Next run</dt><dd>{{if .Next}}{{.Next}}, or up to half an hour later{{else}}None is scheduled{{end}}</dd>
+  {{with .Started}}<dt>Last started from here</dt><dd>{{.}}</dd>{{end}}
+</dl>
+<p class="note">An update run upgrades the system's packages, the web server among them, and then builds the newest release from the repository and starts it. A release that does not answer healthy is taken out again by the same run.</p>
+<form method="post" action="/admin/updates/run"><button class="primary">{{icon "sync"}}<span>Update now</span></button></form>
+</section>
+
+<section class="card">
+<h2>The last run</h2>
+{{if .Notes}}
+{{if .Failed}}<p class="problem">It failed.</p>{{end}}
+<ul>
+{{range .Notes}}<li>{{.}}</li>
+{{end}}</ul>
+{{else}}
+<p class="note">No run has left its notes yet.</p>
+{{end}}
+</section>
+</div>
+
+<section class="card">
+<h2>Schedule</h2>
+<form method="post" action="/admin/updates" class="stack wide">
+  <label class="choice"><input type="checkbox" name="automatic"{{if .Updates.Automatic}} checked{{end}}> Update automatically <small>Recommended. With this off nothing is updated, security fixes included, until someone presses Update now.</small></label>
+  <label>Start after, on the clock of {{.Zone}}
+    <select name="hour">{{range .Hours}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <fieldset>
+    <legend>On</legend>
+    <div class="fields">
+    {{range .Days}}<label class="choice"><input type="checkbox" name="day" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>
+    {{end}}
+    </div>
+  </fieldset>
+  <p class="note">A run starts at a random minute of the half hour after the time, so that installations do not all reach the mirrors at once. A release restarts the service once, which a tablet rides out: it shows its page again within seconds.</p>
+  <p class="save"><button class="primary">{{icon "save"}}<span>Save</span></button></p>
+</form>
+</section>
+{{end}}

@@ -1,0 +1,338 @@
+package admin
+
+import (
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+// shown is how many visits the search page lists. The export has no limit.
+const shown = 500
+
+const dateLayout = "2006-01-02"
+
+// search is the search form as it was sent: the page shows it again, and
+// the export link carries it on.
+type search struct {
+	From  string
+	To    string
+	Site  string
+	Query string
+}
+
+// filter reads the search form into a store filter. Its dates are days on
+// the chosen site's calendar, or the first site's when none is chosen, and
+// the range includes both.
+func (h *Handler) filter(r *http.Request, user store.User) (search, store.Filter, error) {
+	q := r.URL.Query()
+	s := search{
+		From:  strings.TrimSpace(q.Get("from")),
+		To:    strings.TrimSpace(q.Get("to")),
+		Site:  q.Get("site"),
+		Query: strings.TrimSpace(q.Get("q")),
+	}
+	f := store.Filter{Query: s.Query}
+	// A Host's search stays within the Host's sites, whatever the form says.
+	if !user.Administrator() {
+		f.Sites = append([]string{}, user.Sites...)
+	}
+	zone := h.settings.Get().Zone()
+	if s.Site != "" {
+		site, ok := h.site(s.Site)
+		if !ok || !user.Allows(s.Site) {
+			return s, f, errors.New("that site is not one of yours")
+		}
+		f.Site, zone = site.Code, site.Zone
+	}
+	if s.From != "" {
+		from, err := time.ParseInLocation(dateLayout, s.From, zone)
+		if err != nil {
+			return s, f, errors.New("the first day is not a date")
+		}
+		f.From = from
+	}
+	if s.To != "" {
+		to, err := time.ParseInLocation(dateLayout, s.To, zone)
+		if err != nil {
+			return s, f, errors.New("the last day is not a date")
+		}
+		f.To = to.AddDate(0, 0, 1)
+	}
+	return s, f, nil
+}
+
+// visitRow is one line of the search page.
+type visitRow struct {
+	ID      string
+	When    string
+	Site    string
+	Name    string
+	Company string
+	Host    string
+	State   string
+	Ended   string
+	Purged  bool
+}
+
+type visitsPage struct {
+	Search  search
+	Sites   []Site
+	Rows    []visitRow
+	More    bool   // there are more visits than the page lists
+	Problem string // what is wrong with the search form
+	Export  string // the export of the same search
+}
+
+// stateWords are the states as the pages and the export show them. A visit
+// the service closed at midnight, or staff closed by hand, is never shown as
+// a guest's own check-out.
+func stateWords(v store.Visit) string {
+	switch v.State {
+	case store.StateCheckedOut:
+		return "Checked out"
+	case store.StateClosedByStaff:
+		return "Closed by staff"
+	case store.StateClosedBySystem:
+		return "Closed by the system"
+	default:
+		return "Open"
+	}
+}
+
+func (h *Handler) visits(w http.ResponseWriter, r *http.Request, user store.User) {
+	s, f, err := h.filter(r, user)
+	page := visitsPage{Search: s, Sites: h.sitesOf(user)}
+	if err != nil {
+		page.Problem = err.Error()
+		h.render(w, r, http.StatusBadRequest, "visits", "Visits", user, page)
+		return
+	}
+	f.Limit = shown + 1
+	list, err := h.store.Visits(r.Context(), f)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if len(list) > shown {
+		list, page.More = list[:shown], true
+	}
+	for _, v := range list {
+		page.Rows = append(page.Rows, visitRow{
+			ID: v.ID, When: h.when(v.Site, v.CheckedIn), Site: v.Site,
+			Name: v.Detail.Name, Company: v.Detail.Company, Host: v.Detail.Host,
+			State: stateWords(v), Ended: h.when(v.Site, v.Ended), Purged: v.Purged,
+		})
+	}
+	page.Export = "/admin/export.csv?" + url.Values{
+		"from": {s.From}, "to": {s.To}, "site": {s.Site}, "q": {s.Query},
+	}.Encode()
+	h.render(w, r, http.StatusOK, "visits", "Visits", user, page)
+}
+
+// eventRow is one event of a visit, with the hash that chains it.
+type eventRow struct {
+	Seq   int64
+	What  string
+	When  string
+	Kiosk string
+	Hash  string
+}
+
+type recordPage struct {
+	ID string
+	// Statement says in plain words what the record proves.
+	Statement string
+	Purged    bool
+	Detail    visit.Detail
+	USPerson  string
+	Site      string
+	Kiosk     string
+	When      string
+	State     string
+	// Open offers the check-out by hand, for a guest who left without the
+	// tablet.
+	Open      bool
+	Ended     string
+	NDA       store.NDA
+	Published string
+	Text      []string // the NDA text's paragraphs, exactly as agreed to
+	Digest    string
+	Events    []eventRow
+	Printed   string
+}
+
+// The events in an admin's words.
+var eventWords = map[visit.EventType]string{
+	visit.CheckIn:        "Checked in and agreed to the NDA",
+	visit.CheckOut:       "Checked out",
+	visit.CheckOutUndone: "Check-out undone",
+	visit.StaffCheckOut:  "Closed by staff, for a guest who left without the tablet",
+	visit.AutoClose:      "Closed by the system at midnight",
+	visit.Purge:          "Details purged at the end of the retention period",
+}
+
+// record is the visit record view, styled for print: printing it to PDF
+// from the browser is the file copy.
+func (h *Handler) record(w http.ResponseWriter, r *http.Request, user store.User) {
+	id := r.PathValue("id")
+	rec, err := store.Record{}, store.ErrNotFound
+	if visit.ValidID(id) {
+		web.Note(r.Context(), slog.String("visit", id))
+		rec, err = h.store.Record(r.Context(), id)
+	}
+	// A visit of a site that is not the Host's is, to the Host, no visit.
+	if err == nil && !user.Allows(rec.Visit.Site) {
+		err = store.ErrNotFound
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		h.say(w, r, http.StatusNotFound, user, "No such visit", message{Text: "There is no visit with that id.", Link: "/admin/visits", LinkText: "Back to the visits"})
+		return
+	}
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v := rec.Visit
+	page := recordPage{
+		ID: v.ID, Purged: v.Purged, Detail: v.Detail, Site: v.Site,
+		Kiosk: cmpLabel(rec.Kiosk, v.KioskID), When: h.when(v.Site, v.CheckedIn),
+		State: stateWords(v), Open: v.State == store.StateOpen, Ended: h.when(v.Site, v.Ended),
+		NDA: rec.NDA, Published: h.when(v.Site, rec.NDA.PublishedAt), Text: visit.Paragraphs(rec.NDA.Body),
+		Printed: h.when(v.Site, h.now()),
+	}
+	page.USPerson = "No"
+	if v.Detail.USPerson {
+		page.USPerson = "Yes"
+	}
+	who := v.Detail.Name
+	if v.Detail.Company != "" {
+		who += " of " + v.Detail.Company
+	}
+	if v.Purged {
+		who = "A guest whose details were since purged"
+	}
+	page.Statement = fmt.Sprintf("%s agreed to NDA version %d at %s on %s.", who, v.NDAVersion, v.Site, page.When)
+	for _, ev := range rec.Events {
+		if ev.Type == visit.CheckIn {
+			page.Digest = ev.DetailDigest
+		}
+		row := eventRow{Seq: ev.Seq, What: eventWords[ev.Type], When: h.when(v.Site, ev.At), Hash: ev.RowHash}
+		if ev.KioskID != 0 {
+			row.Kiosk = "Kiosk " + strconv.FormatInt(ev.KioskID, 10)
+		}
+		page.Events = append(page.Events, row)
+	}
+	h.render(w, r, http.StatusOK, "record", "Visit record", user, page)
+}
+
+// checkOut closes an open visit for a guest who left without the tablet.
+// The event says that staff closed it, and this request's line in the log
+// says who. A visit of a site that is not the Host's is, to the Host, no
+// visit.
+func (h *Handler) checkOut(w http.ResponseWriter, r *http.Request, user store.User) {
+	id := r.PathValue("id")
+	rec, err := store.Record{}, store.ErrNotFound
+	if visit.ValidID(id) {
+		web.Note(r.Context(), slog.String("visit", id))
+		rec, err = h.store.Record(r.Context(), id)
+	}
+	if err == nil && !user.Allows(rec.Visit.Site) {
+		err = store.ErrNotFound
+	}
+	if err == nil {
+		err = h.store.StaffCheckOut(r.Context(), id, h.now())
+	}
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		h.say(w, r, http.StatusNotFound, user, "No such visit", message{Text: "There is no visit with that id.", Link: "/admin/visits", LinkText: "Back to the visits"})
+	case errors.Is(err, store.ErrNotOpen):
+		h.say(w, r, http.StatusConflict, user, "Nothing to close", message{Text: "That visit is not open: the guest checked out, or it was closed already.", Link: "/admin/visits/" + id, LinkText: "Back to the record"})
+	case err != nil:
+		h.fail(w, r, err)
+	default:
+		http.Redirect(w, r, "/admin/visits/"+id, http.StatusSeeOther)
+	}
+}
+
+// cmpLabel names a kiosk by its label and number.
+func cmpLabel(label string, id int64) string {
+	if label == "" {
+		return "Kiosk " + strconv.FormatInt(id, 10)
+	}
+	return fmt.Sprintf("%s (kiosk %d)", label, id)
+}
+
+// cell makes a value safe in a spreadsheet. Everything a guest typed is
+// treated as hostile to one: a cell that starts with =, +, -, @, a tab or a
+// carriage return gets a leading apostrophe, so that nothing typed in the
+// lobby runs as a formula on an admin's computer.
+func cell(value string) string {
+	if value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0])) {
+		return "'" + value
+	}
+	return value
+}
+
+// export sends the visits of a search as CSV, for assessors. Times are in
+// each visit's own site's zone, with the offset, so a line stands by itself.
+func (h *Handler) export(w http.ResponseWriter, r *http.Request, user store.User) {
+	// Years of visits take longer to send than a page gets.
+	bePatient(w)
+	s, f, err := h.filter(r, user)
+	if err != nil {
+		h.say(w, r, http.StatusBadRequest, user, "The export was not made", message{Text: "The search is not valid: " + err.Error() + ".", Link: "/admin/visits", LinkText: "Back to the visits"})
+		return
+	}
+	list, err := h.store.Visits(r.Context(), f)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	web.Note(r.Context(), slog.Int("exported", len(list)))
+
+	name := "visits"
+	for _, part := range []string{s.Site, s.From, s.To} {
+		if part != "" {
+			name += "-" + part
+		}
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.csv"`)
+	out := csv.NewWriter(w)
+	stamp := func(site string, t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.In(h.zone(site)).Format(time.RFC3339)
+	}
+	// A failed write is the client's connection, which is gone; the csv
+	// writer keeps the first error and Flush is then a no-op.
+	_ = out.Write([]string{"visit id", "site", "checked in", "name", "company", "email", "host", "purpose",
+		"US person", "NDA version", "state", "ended", "kiosk", "details purged"})
+	for _, v := range list {
+		us, purged := "no", "no"
+		if v.Detail.USPerson {
+			us = "yes"
+		}
+		if v.Purged {
+			us, purged = "", "yes"
+		}
+		_ = out.Write([]string{
+			v.ID, v.Site, stamp(v.Site, v.CheckedIn),
+			cell(v.Detail.Name), cell(v.Detail.Company), cell(v.Detail.Email), cell(v.Detail.Host), cell(v.Detail.Purpose),
+			us, strconv.FormatInt(v.NDAVersion, 10), stateWords(v), stamp(v.Site, v.Ended),
+			strconv.FormatInt(v.KioskID, 10), purged,
+		})
+	}
+	out.Flush()
+}

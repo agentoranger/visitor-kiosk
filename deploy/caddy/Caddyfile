@@ -1,0 +1,43 @@
+# Caddy terminates TLS and hands every request to the service on its Unix
+# socket. This text is made by the service's own code from the choices on the
+# Web server page (internal/system): the file in the repository is what the
+# defaults make, and an installation whose choices differ runs the same text
+# with its own lines in the marked places.
+#
+# The security headers are set by the service, where its tests cover them.
+# No access log is kept: a search's URL holds what an admin typed, which can
+# be a visitor's name. The service's own log names the route instead.
+{
+	# No admin endpoint: nothing on the container can reconfigure Caddy. A
+	# change to this file takes a restart, which root's own run does.
+	admin off
+	persist_config off
+	# The certificate is two files. Caddy asks no certificate authority for
+	# anything.
+	auto_https off
+	servers {
+		# A choice: HTTP/3 as well, which opens UDP port 443.
+		protocols h1 h2
+	}
+	log {
+		output file /var/log/caddy/caddy.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+	}
+}
+
+https:// {
+	tls /etc/visitor/tls/cert.pem /etc/visitor/tls/key.pem {
+		# Choices: TLS 1.2 as well, the key exchange groups, and the cipher
+		# suites of TLS 1.2.
+		protocols tls1.3
+		curves x25519mlkem768 x25519 secp256r1 secp384r1
+	}
+	encode zstd gzip
+	reverse_proxy unix//run/visitor/visitor.sock
+}
+
+http:// {
+	redir https://{host}{uri} permanent
+}

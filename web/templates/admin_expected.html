@@ -1,0 +1,49 @@
+{{define "content"}}
+<p class="lead">A guest entered here finds their name on the tablet on that day, under I am expected, and checks in without typing these details. Nothing is sent to the guest, and the entry is gone once it is used or its day is over.</p>
+
+<section class="card">
+{{if .Sites}}
+<h2>Expect a guest</h2>
+<form method="post" action="/admin/expected" class="fields">
+  <label>Site
+    <select name="site" required>
+      {{range .Sites}}<option value="{{.Code}}"{{if eq .Code $.Form.Site}} selected{{end}}>{{.Label}}</option>
+      {{end}}
+    </select>
+  </label>
+  <label>Day <input type="date" name="day" required min="{{.First}}" max="{{.Last}}" value="{{.Form.Day}}"></label>
+  <label>Guest's full name <input name="name" required maxlength="100" value="{{.Form.Name}}"></label>
+  <label>Company <input name="company" maxlength="100" value="{{.Form.Company}}"></label>
+  <label>Visiting <input name="host" required maxlength="100" value="{{.Form.Host}}"></label>
+  <label>Purpose <input name="purpose" required maxlength="200" value="{{.Form.Purpose}}"></label>
+  <button class="primary">{{icon "invite"}}<span>Expect this guest</span></button>
+</form>
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{else}}
+<p class="note">No site is assigned to you yet. An Administrator assigns a Host's sites on the Users page.</p>
+{{end}}
+</section>
+
+<section class="card">
+<h2>Expected</h2>
+{{if .Rows}}
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Day</th><th>Site</th><th>Name</th><th>Company</th><th>Visiting</th><th>Purpose</th><th>Entered by</th><th></th></tr>
+  </thead>
+  <tbody>
+    {{range .Rows}}
+    <tr>
+      <td>{{.Day}}</td><td>{{.Site}}</td><td>{{.Name}}</td><td>{{.Company}}</td><td>{{.Host}}</td><td>{{.Purpose}}</td><td>{{.EnteredBy}}</td>
+      <td><form method="post" action="/admin/expected/{{.ID}}/remove"><button class="danger">Remove</button></form></td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<p class="note">Nobody is expected.</p>
+{{end}}
+</section>
+{{end}}

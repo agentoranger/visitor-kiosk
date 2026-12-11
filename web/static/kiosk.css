@@ -1,0 +1,388 @@
+/* The kiosk page. Written for current Chrome on the managed tablet. */
+
+/* The colours and the corners are the theme's: its rules stand in front of
+   this file when it is served. */
+:root {
+  --paper: var(--page);
+  --card: var(--surface);
+  --accent-ink: var(--on-accent);
+  --problem: var(--danger);
+  --radius: calc(var(--corner) * 1.2);
+  --line: color-mix(in srgb, var(--ink) 38%, var(--surface));
+  --tap: 3.5rem;
+  font-family: system-ui, sans-serif;
+  font-size: clamp(1.125rem, 0.9rem + 0.9vmin, 1.5rem);
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body {
+  block-size: 100dvh;
+  overscroll-behavior: none;
+}
+
+body {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+main {
+  display: grid;
+  min-block-size: 0;
+  padding: clamp(1rem, 4vmin, 3rem);
+}
+
+section {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  inline-size: min(100%, 44rem);
+  min-block-size: 0;
+  margin-inline: auto;
+  justify-content: center;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+h1 {
+  font-size: 2rem;
+  line-height: 1.15;
+  text-wrap: balance;
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.lead {
+  font-size: 1.25rem;
+  color: var(--muted);
+}
+
+small,
+.hint,
+.who {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* An icon is drawn in the colour of the words beside it, and its second
+   colour is the accent. On the accent itself that would not show. */
+.icon {
+  flex: none;
+  inline-size: 1.5em;
+  block-size: 1.5em;
+}
+
+.primary .icon {
+  --desk-accent: currentColor;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+.choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-block-size: var(--tap);
+  padding: 0.75rem 1.5rem;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-weight: 600;
+  cursor: pointer;
+
+  &.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
+  }
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+}
+
+/* The logo is the Administrator's own file, shown as it is: nothing of
+   the look is applied to it. */
+.logo {
+  display: block;
+  inline-size: auto;
+  max-inline-size: 100%;
+  block-size: clamp(4rem, 16vmin, 8rem);
+  margin-inline: auto;
+  object-fit: contain;
+}
+
+/* A background lies behind every screen, and each screen is then a card
+   on it, so that the words are read on the surface they were chosen for. */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+/* Nothing lies behind the screens unless the look's data names a colour:
+   its rule stands in front of this file, and this one gives way to it. */
+:where(:root) {
+  --backdrop: transparent;
+}
+
+.backed {
+  /* A solid colour is the look's data, as its palettes are. */
+  background: var(--backdrop);
+
+  & section {
+    align-self: center;
+    max-block-size: 100%;
+    padding: clamp(1.25rem, 4vmin, 2.5rem);
+    border-radius: calc(var(--radius) * 1.5);
+    background: var(--card);
+    box-shadow: var(--shadow);
+  }
+
+  & footer {
+    justify-self: end;
+    margin: 0 0.75rem 0.5rem;
+    border-radius: var(--radius);
+    background: var(--card);
+  }
+}
+
+#welcome {
+  text-align: center;
+
+  & .choices button {
+    flex-direction: column;
+    min-block-size: 9rem;
+    font-size: 1.5rem;
+  }
+
+  & .choices .icon {
+    inline-size: 3.5rem;
+    block-size: 3.5rem;
+  }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  justify-content: space-between;
+
+  & .primary {
+    flex: 1 1 12rem;
+  }
+
+  &:has(> :only-child) {
+    justify-content: center;
+  }
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: 0.25rem;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-weight: 600;
+
+  & small {
+    display: inline;
+  }
+}
+
+input:not([type="radio"]) {
+  min-block-size: var(--tap);
+  padding: 0.5rem 0.875rem;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  user-select: text;
+
+  &:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 1px;
+    border-color: var(--accent);
+  }
+
+  &:user-invalid {
+    border-color: var(--problem);
+  }
+}
+
+/* I am expected, beside its one line of what it is for. */
+.ahead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--muted);
+}
+
+fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.choice {
+  flex-direction: row;
+
+  & input {
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    accent-color: var(--accent);
+  }
+
+  &:has(:checked) {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+}
+
+#nda {
+  flex: 1 1 auto;
+  min-block-size: 8rem;
+  overflow-y: auto;
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  user-select: text;
+
+  & p {
+    white-space: pre-line;
+    margin-block-end: 0.75em;
+  }
+
+  /* The mark at the end of the text: I agree works once it was on screen. */
+  & #nda-end {
+    display: block;
+    block-size: 1px;
+  }
+}
+
+.who strong {
+  color: var(--ink);
+}
+
+.names {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.75rem;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: 0.25rem;
+
+  & button {
+    flex-direction: column;
+    gap: 0;
+    min-block-size: 4.5rem;
+    font-size: 1.25rem;
+  }
+}
+
+#done {
+  text-align: center;
+}
+
+#notice,
+.problem {
+  color: var(--problem);
+  font-weight: 600;
+}
+
+#notice {
+  position: fixed;
+  inset-inline: 1rem;
+  inset-block-end: 2.5rem;
+  max-inline-size: 40rem;
+  margin-inline: auto;
+  padding: 0.875rem 1.25rem;
+  border: 2px solid var(--problem);
+  border-radius: var(--radius);
+  background: var(--card);
+  text-align: center;
+  /* It lies over the screen's lower edge, where the buttons are: a tap goes
+     through it to whatever is underneath. */
+  pointer-events: none;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+footer {
+  padding: 0.25rem 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-align: end;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 160ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none;
+  }
+}

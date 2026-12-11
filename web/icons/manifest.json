@@ -1,0 +1,866 @@
+[
+  {
+    "name": "sign-in",
+    "label": "Sign in",
+    "category": "Guest kiosk",
+    "symbol": "desk-sign-in"
+  },
+  {
+    "name": "sign-out",
+    "label": "Sign out",
+    "category": "Guest kiosk",
+    "symbol": "desk-sign-out"
+  },
+  {
+    "name": "delivery",
+    "label": "Delivery or pickup",
+    "category": "Guest kiosk",
+    "symbol": "desk-delivery"
+  },
+  {
+    "name": "scan-qr",
+    "label": "Scan QR code",
+    "category": "Guest kiosk",
+    "symbol": "desk-scan-qr"
+  },
+  {
+    "name": "visitor",
+    "label": "Visitor",
+    "category": "Guest kiosk",
+    "symbol": "desk-visitor"
+  },
+  {
+    "name": "contractor",
+    "label": "Contractor",
+    "category": "Guest kiosk",
+    "symbol": "desk-contractor"
+  },
+  {
+    "name": "inspection",
+    "label": "Inspection",
+    "category": "Guest kiosk",
+    "symbol": "desk-inspection"
+  },
+  {
+    "name": "meeting",
+    "label": "Meeting",
+    "category": "Guest kiosk",
+    "symbol": "desk-meeting"
+  },
+  {
+    "name": "other",
+    "label": "Other reason",
+    "category": "Guest kiosk",
+    "symbol": "desk-other"
+  },
+  {
+    "name": "host",
+    "label": "Find host",
+    "category": "Guest kiosk",
+    "symbol": "desk-host"
+  },
+  {
+    "name": "company",
+    "label": "Company",
+    "category": "Guest kiosk",
+    "symbol": "desk-company"
+  },
+  {
+    "name": "email",
+    "label": "Email",
+    "category": "Guest kiosk",
+    "symbol": "desk-email"
+  },
+  {
+    "name": "phone",
+    "label": "Mobile phone",
+    "category": "Guest kiosk",
+    "symbol": "desk-phone"
+  },
+  {
+    "name": "language",
+    "label": "Language",
+    "category": "Guest kiosk",
+    "symbol": "desk-language"
+  },
+  {
+    "name": "photo",
+    "label": "Take photo",
+    "category": "Guest kiosk",
+    "symbol": "desk-photo"
+  },
+  {
+    "name": "badge",
+    "label": "Visitor badge",
+    "category": "Guest kiosk",
+    "symbol": "desk-badge"
+  },
+  {
+    "name": "agreement",
+    "label": "Agreement",
+    "category": "Guest kiosk",
+    "symbol": "desk-agreement"
+  },
+  {
+    "name": "signature",
+    "label": "Signature",
+    "category": "Guest kiosk",
+    "symbol": "desk-signature"
+  },
+  {
+    "name": "print",
+    "label": "Print badge",
+    "category": "Guest kiosk",
+    "symbol": "desk-print"
+  },
+  {
+    "name": "notify",
+    "label": "Notify host",
+    "category": "Guest kiosk",
+    "symbol": "desk-notify"
+  },
+  {
+    "name": "help",
+    "label": "Call front desk",
+    "category": "Guest kiosk",
+    "symbol": "desk-help"
+  },
+  {
+    "name": "wait",
+    "label": "Please wait",
+    "category": "Guest kiosk",
+    "symbol": "desk-wait"
+  },
+  {
+    "name": "complete",
+    "label": "Complete",
+    "category": "Guest kiosk",
+    "symbol": "desk-complete"
+  },
+  {
+    "name": "home",
+    "label": "Home",
+    "category": "Guest kiosk",
+    "symbol": "desk-home"
+  },
+  {
+    "name": "dashboard",
+    "label": "Dashboard",
+    "category": "Overview",
+    "symbol": "desk-dashboard"
+  },
+  {
+    "name": "visitors",
+    "label": "Visitors",
+    "category": "Overview",
+    "symbol": "desk-visitors"
+  },
+  {
+    "name": "occupancy",
+    "label": "Occupancy",
+    "category": "Overview",
+    "symbol": "desk-occupancy"
+  },
+  {
+    "name": "capacity",
+    "label": "Capacity",
+    "category": "Overview",
+    "symbol": "desk-capacity"
+  },
+  {
+    "name": "activity",
+    "label": "Live activity",
+    "category": "Overview",
+    "symbol": "desk-activity"
+  },
+  {
+    "name": "analytics",
+    "label": "Analytics",
+    "category": "Overview",
+    "symbol": "desk-analytics"
+  },
+  {
+    "name": "trends",
+    "label": "Trends",
+    "category": "Overview",
+    "symbol": "desk-trends"
+  },
+  {
+    "name": "breakdown",
+    "label": "Visit breakdown",
+    "category": "Overview",
+    "symbol": "desk-breakdown"
+  },
+  {
+    "name": "reports",
+    "label": "Reports",
+    "category": "Overview",
+    "symbol": "desk-reports"
+  },
+  {
+    "name": "history",
+    "label": "History",
+    "category": "Overview",
+    "symbol": "desk-history"
+  },
+  {
+    "name": "favorites",
+    "label": "Favorites",
+    "category": "Overview",
+    "symbol": "desk-favorites"
+  },
+  {
+    "name": "apps",
+    "label": "Applications",
+    "category": "Overview",
+    "symbol": "desk-apps"
+  },
+  {
+    "name": "visitor-log",
+    "label": "Visitor log",
+    "category": "Visitor management",
+    "symbol": "desk-visitor-log"
+  },
+  {
+    "name": "new-visitor",
+    "label": "New visitor",
+    "category": "Visitor management",
+    "symbol": "desk-new-visitor"
+  },
+  {
+    "name": "approve",
+    "label": "Approve visitor",
+    "category": "Visitor management",
+    "symbol": "desk-approve"
+  },
+  {
+    "name": "deny",
+    "label": "Deny visitor",
+    "category": "Visitor management",
+    "symbol": "desk-deny"
+  },
+  {
+    "name": "escort",
+    "label": "Assign escort",
+    "category": "Visitor management",
+    "symbol": "desk-escort"
+  },
+  {
+    "name": "expected",
+    "label": "Expected guest",
+    "category": "Visitor management",
+    "symbol": "desk-expected"
+  },
+  {
+    "name": "vip",
+    "label": "VIP guest",
+    "category": "Visitor management",
+    "symbol": "desk-vip"
+  },
+  {
+    "name": "visitor-type",
+    "label": "Visitor types",
+    "category": "Visitor management",
+    "symbol": "desk-visitor-type"
+  },
+  {
+    "name": "watchlist",
+    "label": "Watchlist",
+    "category": "Visitor management",
+    "symbol": "desk-watchlist"
+  },
+  {
+    "name": "notes",
+    "label": "Visit notes",
+    "category": "Visitor management",
+    "symbol": "desk-notes"
+  },
+  {
+    "name": "checklist",
+    "label": "Checklist",
+    "category": "Visitor management",
+    "symbol": "desk-checklist"
+  },
+  {
+    "name": "queue",
+    "label": "Waiting list",
+    "category": "Visitor management",
+    "symbol": "desk-queue"
+  },
+  {
+    "name": "invite",
+    "label": "Send invitation",
+    "category": "Scheduling",
+    "symbol": "desk-invite"
+  },
+  {
+    "name": "invitations",
+    "label": "Invitations",
+    "category": "Scheduling",
+    "symbol": "desk-invitations"
+  },
+  {
+    "name": "calendar",
+    "label": "Calendar",
+    "category": "Scheduling",
+    "symbol": "desk-calendar"
+  },
+  {
+    "name": "schedule",
+    "label": "Schedule visit",
+    "category": "Scheduling",
+    "symbol": "desk-schedule"
+  },
+  {
+    "name": "new-event",
+    "label": "New event",
+    "category": "Scheduling",
+    "symbol": "desk-new-event"
+  },
+  {
+    "name": "cancel-event",
+    "label": "Cancel event",
+    "category": "Scheduling",
+    "symbol": "desk-cancel-event"
+  },
+  {
+    "name": "date-range",
+    "label": "Date range",
+    "category": "Scheduling",
+    "symbol": "desk-date-range"
+  },
+  {
+    "name": "recurring",
+    "label": "Recurring visit",
+    "category": "Scheduling",
+    "symbol": "desk-recurring"
+  },
+  {
+    "name": "reminder",
+    "label": "Reminder",
+    "category": "Scheduling",
+    "symbol": "desk-reminder"
+  },
+  {
+    "name": "duration",
+    "label": "Duration",
+    "category": "Scheduling",
+    "symbol": "desk-duration"
+  },
+  {
+    "name": "no-show",
+    "label": "No-show",
+    "category": "Scheduling",
+    "symbol": "desk-no-show"
+  },
+  {
+    "name": "overdue",
+    "label": "Overdue",
+    "category": "Scheduling",
+    "symbol": "desk-overdue"
+  },
+  {
+    "name": "directory",
+    "label": "Staff directory",
+    "category": "People and access",
+    "symbol": "desk-directory"
+  },
+  {
+    "name": "employee",
+    "label": "Employee",
+    "category": "People and access",
+    "symbol": "desk-employee"
+  },
+  {
+    "name": "departments",
+    "label": "Departments",
+    "category": "People and access",
+    "symbol": "desk-departments"
+  },
+  {
+    "name": "id-card",
+    "label": "ID card",
+    "category": "People and access",
+    "symbol": "desk-id-card"
+  },
+  {
+    "name": "security",
+    "label": "Security",
+    "category": "People and access",
+    "symbol": "desk-security"
+  },
+  {
+    "name": "roles",
+    "label": "Admin roles",
+    "category": "People and access",
+    "symbol": "desk-roles"
+  },
+  {
+    "name": "key",
+    "label": "Permissions",
+    "category": "People and access",
+    "symbol": "desk-key"
+  },
+  {
+    "name": "lock",
+    "label": "Lock",
+    "category": "People and access",
+    "symbol": "desk-lock"
+  },
+  {
+    "name": "unlock",
+    "label": "Unlock",
+    "category": "People and access",
+    "symbol": "desk-unlock"
+  },
+  {
+    "name": "access-card",
+    "label": "Access pass",
+    "category": "People and access",
+    "symbol": "desk-access-card"
+  },
+  {
+    "name": "sso",
+    "label": "Single sign-on",
+    "category": "People and access",
+    "symbol": "desk-sso"
+  },
+  {
+    "name": "audit-log",
+    "label": "Audit log",
+    "category": "People and access",
+    "symbol": "desk-audit-log"
+  },
+  {
+    "name": "location",
+    "label": "Location",
+    "category": "Facilities",
+    "symbol": "desk-location"
+  },
+  {
+    "name": "map",
+    "label": "Site map",
+    "category": "Facilities",
+    "symbol": "desk-map"
+  },
+  {
+    "name": "floors",
+    "label": "Floors",
+    "category": "Facilities",
+    "symbol": "desk-floors"
+  },
+  {
+    "name": "floor-plan",
+    "label": "Floor plan",
+    "category": "Facilities",
+    "symbol": "desk-floor-plan"
+  },
+  {
+    "name": "rooms",
+    "label": "Rooms",
+    "category": "Facilities",
+    "symbol": "desk-rooms"
+  },
+  {
+    "name": "desk",
+    "label": "Desk booking",
+    "category": "Facilities",
+    "symbol": "desk-desk"
+  },
+  {
+    "name": "parking",
+    "label": "Parking",
+    "category": "Facilities",
+    "symbol": "desk-parking"
+  },
+  {
+    "name": "vehicle",
+    "label": "Vehicle",
+    "category": "Facilities",
+    "symbol": "desk-vehicle"
+  },
+  {
+    "name": "wifi",
+    "label": "Guest Wi-Fi",
+    "category": "Facilities",
+    "symbol": "desk-wifi"
+  },
+  {
+    "name": "wayfinding",
+    "label": "Directions",
+    "category": "Facilities",
+    "symbol": "desk-wayfinding"
+  },
+  {
+    "name": "hours",
+    "label": "Office hours",
+    "category": "Facilities",
+    "symbol": "desk-hours"
+  },
+  {
+    "name": "zones",
+    "label": "Zones",
+    "category": "Facilities",
+    "symbol": "desk-zones"
+  },
+  {
+    "name": "package",
+    "label": "Package",
+    "category": "Deliveries",
+    "symbol": "desk-package"
+  },
+  {
+    "name": "received",
+    "label": "Received",
+    "category": "Deliveries",
+    "symbol": "desk-received"
+  },
+  {
+    "name": "pickup",
+    "label": "Ready for pickup",
+    "category": "Deliveries",
+    "symbol": "desk-pickup"
+  },
+  {
+    "name": "locker",
+    "label": "Lockers",
+    "category": "Deliveries",
+    "symbol": "desk-locker"
+  },
+  {
+    "name": "barcode",
+    "label": "Barcode",
+    "category": "Deliveries",
+    "symbol": "desk-barcode"
+  },
+  {
+    "name": "mailroom",
+    "label": "Mailroom",
+    "category": "Deliveries",
+    "symbol": "desk-mailroom"
+  },
+  {
+    "name": "storage",
+    "label": "Storage",
+    "category": "Deliveries",
+    "symbol": "desk-storage"
+  },
+  {
+    "name": "cart",
+    "label": "Cart",
+    "category": "Deliveries",
+    "symbol": "desk-cart"
+  },
+  {
+    "name": "weigh",
+    "label": "Weight",
+    "category": "Deliveries",
+    "symbol": "desk-weigh"
+  },
+  {
+    "name": "tracking",
+    "label": "Tracking",
+    "category": "Deliveries",
+    "symbol": "desk-tracking"
+  },
+  {
+    "name": "fragile",
+    "label": "Fragile",
+    "category": "Deliveries",
+    "symbol": "desk-fragile"
+  },
+  {
+    "name": "return",
+    "label": "Return",
+    "category": "Deliveries",
+    "symbol": "desk-return"
+  },
+  {
+    "name": "policy",
+    "label": "Policies",
+    "category": "Compliance and safety",
+    "symbol": "desk-policy"
+  },
+  {
+    "name": "documents",
+    "label": "Documents",
+    "category": "Compliance and safety",
+    "symbol": "desk-documents"
+  },
+  {
+    "name": "form",
+    "label": "Custom form",
+    "category": "Compliance and safety",
+    "symbol": "desk-form"
+  },
+  {
+    "name": "retention",
+    "label": "Data retention",
+    "category": "Compliance and safety",
+    "symbol": "desk-retention"
+  },
+  {
+    "name": "privacy",
+    "label": "Privacy",
+    "category": "Compliance and safety",
+    "symbol": "desk-privacy"
+  },
+  {
+    "name": "warning",
+    "label": "Warning",
+    "category": "Compliance and safety",
+    "symbol": "desk-warning"
+  },
+  {
+    "name": "emergency",
+    "label": "Emergency",
+    "category": "Compliance and safety",
+    "symbol": "desk-emergency"
+  },
+  {
+    "name": "assembly",
+    "label": "Assembly point",
+    "category": "Compliance and safety",
+    "symbol": "desk-assembly"
+  },
+  {
+    "name": "broadcast",
+    "label": "Broadcast",
+    "category": "Compliance and safety",
+    "symbol": "desk-broadcast"
+  },
+  {
+    "name": "incident",
+    "label": "Incident",
+    "category": "Compliance and safety",
+    "symbol": "desk-incident"
+  },
+  {
+    "name": "first-aid",
+    "label": "First aid",
+    "category": "Compliance and safety",
+    "symbol": "desk-first-aid"
+  },
+  {
+    "name": "verified",
+    "label": "Verified",
+    "category": "Compliance and safety",
+    "symbol": "desk-verified"
+  },
+  {
+    "name": "settings",
+    "label": "Settings",
+    "category": "System",
+    "symbol": "desk-settings"
+  },
+  {
+    "name": "devices",
+    "label": "Devices",
+    "category": "System",
+    "symbol": "desk-devices"
+  },
+  {
+    "name": "kiosk",
+    "label": "Kiosk",
+    "category": "System",
+    "symbol": "desk-kiosk"
+  },
+  {
+    "name": "scanner",
+    "label": "Scanner",
+    "category": "System",
+    "symbol": "desk-scanner"
+  },
+  {
+    "name": "integrations",
+    "label": "Integrations",
+    "category": "System",
+    "symbol": "desk-integrations"
+  },
+  {
+    "name": "api",
+    "label": "API",
+    "category": "System",
+    "symbol": "desk-api"
+  },
+  {
+    "name": "automation",
+    "label": "Automation",
+    "category": "System",
+    "symbol": "desk-automation"
+  },
+  {
+    "name": "sync",
+    "label": "Sync",
+    "category": "System",
+    "symbol": "desk-sync"
+  },
+  {
+    "name": "offline",
+    "label": "Offline",
+    "category": "System",
+    "symbol": "desk-offline"
+  },
+  {
+    "name": "branding",
+    "label": "Branding",
+    "category": "System",
+    "symbol": "desk-branding"
+  },
+  {
+    "name": "backup",
+    "label": "Cloud backup",
+    "category": "System",
+    "symbol": "desk-backup"
+  },
+  {
+    "name": "billing",
+    "label": "Billing",
+    "category": "System",
+    "symbol": "desk-billing"
+  },
+  {
+    "name": "search",
+    "label": "Search",
+    "category": "Tables and filters",
+    "symbol": "desk-search"
+  },
+  {
+    "name": "filter",
+    "label": "Filter",
+    "category": "Tables and filters",
+    "symbol": "desk-filter"
+  },
+  {
+    "name": "sort",
+    "label": "Sort",
+    "category": "Tables and filters",
+    "symbol": "desk-sort"
+  },
+  {
+    "name": "columns",
+    "label": "Columns",
+    "category": "Tables and filters",
+    "symbol": "desk-columns"
+  },
+  {
+    "name": "table",
+    "label": "Table",
+    "category": "Tables and filters",
+    "symbol": "desk-table"
+  },
+  {
+    "name": "list",
+    "label": "List",
+    "category": "Tables and filters",
+    "symbol": "desk-list"
+  },
+  {
+    "name": "select-all",
+    "label": "Select all",
+    "category": "Tables and filters",
+    "symbol": "desk-select-all"
+  },
+  {
+    "name": "expand",
+    "label": "Expand",
+    "category": "Tables and filters",
+    "symbol": "desk-expand"
+  },
+  {
+    "name": "more",
+    "label": "More actions",
+    "category": "Tables and filters",
+    "symbol": "desk-more"
+  },
+  {
+    "name": "previous",
+    "label": "Previous",
+    "category": "Tables and filters",
+    "symbol": "desk-previous"
+  },
+  {
+    "name": "next",
+    "label": "Next",
+    "category": "Tables and filters",
+    "symbol": "desk-next"
+  },
+  {
+    "name": "details",
+    "label": "Details",
+    "category": "Tables and filters",
+    "symbol": "desk-details"
+  },
+  {
+    "name": "add",
+    "label": "Add",
+    "category": "Record actions",
+    "symbol": "desk-add"
+  },
+  {
+    "name": "edit",
+    "label": "Edit",
+    "category": "Record actions",
+    "symbol": "desk-edit"
+  },
+  {
+    "name": "duplicate",
+    "label": "Duplicate",
+    "category": "Record actions",
+    "symbol": "desk-duplicate"
+  },
+  {
+    "name": "save",
+    "label": "Save",
+    "category": "Record actions",
+    "symbol": "desk-save"
+  },
+  {
+    "name": "delete",
+    "label": "Delete",
+    "category": "Record actions",
+    "symbol": "desk-delete"
+  },
+  {
+    "name": "close",
+    "label": "Close",
+    "category": "Record actions",
+    "symbol": "desk-close"
+  },
+  {
+    "name": "export",
+    "label": "Export",
+    "category": "Record actions",
+    "symbol": "desk-export"
+  },
+  {
+    "name": "import",
+    "label": "Import",
+    "category": "Record actions",
+    "symbol": "desk-import"
+  },
+  {
+    "name": "download",
+    "label": "Download",
+    "category": "Record actions",
+    "symbol": "desk-download"
+  },
+  {
+    "name": "upload",
+    "label": "Upload",
+    "category": "Record actions",
+    "symbol": "desk-upload"
+  },
+  {
+    "name": "share",
+    "label": "Share",
+    "category": "Record actions",
+    "symbol": "desk-share"
+  },
+  {
+    "name": "attachment",
+    "label": "Attachment",
+    "category": "Record actions",
+    "symbol": "desk-attachment"
+  }
+]

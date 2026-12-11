@@ -1,0 +1,62 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+{{template "answer" .Answer}}
+
+<form method="post" action="/admin/web" class="cards">
+  <section class="card stack wide">
+  <h2>TLS versions</h2>
+  <label class="choice"><input type="radio" name="tls" value="1.3"{{if not .Web.TLS12}} checked{{end}}> TLS 1.3 only <small>Recommended. Every browser since 2018 has it, and so does every tablet that runs a current browser.</small></label>
+  <label class="choice"><input type="radio" name="tls" value="1.2"{{if .Web.TLS12}} checked{{end}}> TLS 1.3 and TLS 1.2 <small>For an old client that cannot be replaced. Nothing older is offered: the web server itself refuses TLS 1.1 and 1.0.</small></label>
+  </section>
+
+  <section class="card stack wide">
+  <h2>Key exchange</h2>
+  <p class="note">The groups a browser may agree a key with, in the order the web server prefers them. The first is post-quantum: a recording of today's traffic stays closed to a quantum computer of tomorrow. At least one stays on.</p>
+  {{range .Groups}}<label class="choice"><input type="checkbox" name="group" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}} <small>{{.Note}}</small></label>
+  {{end}}
+  </section>
+
+  <section class="card stack wide">
+  <h2>Cipher suites of TLS 1.2</h2>
+  <p class="note">Used only while TLS 1.2 is on. All of them are forward secret with authenticated encryption, and nothing weaker can be chosen. TLS 1.3 has three suites of its own, all sound, and the web server leaves no choice among them.</p>
+  {{range .Suites}}<label class="choice"><input type="checkbox" name="suite" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}} <small><code>{{.Value}}</code></small></label>
+  {{end}}
+  </section>
+
+  <section class="card stack wide">
+  <h2>HTTP</h2>
+  <p class="note">HTTP/1.1 and HTTP/2 are always on, and a request to port 80 is sent on to HTTPS.</p>
+  <label class="choice"><input type="checkbox" name="http3"{{if .Web.HTTP3}} checked{{end}}> HTTP/3 as well <small>Opens UDP port 443. Chrome does not use HTTP/3 with a certificate from a private authority, so it helps only where the certificate is publicly trusted.</small></label>
+  <fieldset>
+    <legend>Compression</legend>
+    {{range .Compress}}<label class="choice"><input type="checkbox" name="compress" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}} <small>{{.Note}}</small></label>
+    {{end}}
+  </fieldset>
+  </section>
+
+  <section class="card stack wide">
+  <h2>Names</h2>
+  <p class="note">The web server answers under every name and address that reaches it, until it is told otherwise here. You are using <code>{{.Here}}</code> now.</p>
+  <label>Names and IPv4 addresses, one to a line
+    <textarea name="names" rows="4" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="visitor.example.com">{{.Names}}</textarea></label>
+  <label class="choice"><input type="checkbox" name="restrict"{{if .Web.Restrict}} checked{{end}}> Answer only these names <small>A request for any other name or address is dropped. This is saved only from a browser that reached this page under one of the names. If it ever shuts everyone out, root removes <code>/var/lib/visitor/system/request.json</code> on the container, and within a minute every name is answered again.</small></label>
+  </section>
+
+  <p class="save">
+    <button class="primary">{{icon "save"}}<span>Save</span></button>
+    <button name="defaults" value="1">{{icon "sync"}}<span>Back to the recommended settings</span></button>
+  </p>
+</form>
+
+<section class="card">
+<h2>Not a choice</h2>
+<dl>
+  <dt>Security headers</dt><dd>Set by the service on every answer: a strict content security policy, no framing, no content sniffing.</dd>
+  <dt>Access log</dt><dd>None. A search's address holds what was typed, which can be a visitor's name. The service's own log names the route and the user.</dd>
+  <dt>Admin endpoint</dt><dd>Off. Nothing on the container can reconfigure the web server but root's own run.</dd>
+  <dt>Certificate</dt><dd><a href="/admin/certificate">Certificate</a></dd>
+  {{with .Answer.Caddy}}<dt>Web server</dt><dd>Caddy {{.}}</dd>{{end}}
+</dl>
+</section>
+{{end}}

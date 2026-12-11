@@ -1,0 +1,577 @@
+// Package system is what an Administrator may ask of the container around
+// the service: how the web server in front of it speaks TLS and which names
+// it answers, which certificate it serves, and when the update run starts.
+//
+// The service is not root and changes none of that itself. It writes down
+// what is wanted, as a few choices out of fixed lists, in a folder of its
+// data directory. Root's own run (internal/apply, started by cron each
+// minute) reads the choices, checks every one of them again, makes the
+// configuration from them, and answers in a file the service reads. No text
+// an Administrator typed reaches the web server's configuration other than
+// a host name that passed ValidName.
+package system
+
+import (
+	"crypto"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/certs"
+)
+
+// Problem is a choice that was not taken, in words for the page.
+type Problem = certs.Problem
+
+// Option is one value of a fixed list, with what the page says about it.
+type Option struct {
+	Value string
+	Label string
+	Note  string
+}
+
+// Groups are the key exchange groups Caddy 2.11 takes, strongest first,
+// which is also the order the web server prefers them in.
+var Groups = []Option{
+	{"x25519mlkem768", "X25519 with ML-KEM-768", "Post-quantum hybrid. Current Chrome, Edge, Firefox and Safari use it."},
+	{"x25519", "X25519", "The fast classical group every current browser has."},
+	{"secp256r1", "P-256", "For clients that have no X25519."},
+	{"secp384r1", "P-384", "Slower. Asked for by some compliance profiles."},
+	{"secp521r1", "P-521", "Slowest. Rarely needed."},
+}
+
+// Suites are the cipher suites of TLS 1.2 that Caddy 2.11 takes: forward
+// secret, authenticated encryption, nothing else. TLS 1.3 has three suites
+// of its own, all sound, which no server built with Go lets anyone choose.
+var Suites = []Option{
+	{"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "ECDHE-ECDSA with AES-128-GCM", ""},
+	{"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "ECDHE-RSA with AES-128-GCM", ""},
+	{"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "ECDHE-ECDSA with AES-256-GCM", ""},
+	{"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "ECDHE-RSA with AES-256-GCM", ""},
+	{"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", "ECDHE-ECDSA with ChaCha20-Poly1305", ""},
+	{"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", "ECDHE-RSA with ChaCha20-Poly1305", ""},
+}
+
+// Encodings are the ways the web server may compress an answer, best first.
+var Encodings = []Option{
+	{"zstd", "Zstandard", "Smallest and fastest, for the browsers that have it."},
+	{"gzip", "gzip", "What every browser has."},
+}
+
+// Days are the days of the week, as the schedule names them.
+var Days = []Option{
+	{"mon", "Monday", ""}, {"tue", "Tuesday", ""}, {"wed", "Wednesday", ""}, {"thu", "Thursday", ""},
+	{"fri", "Friday", ""}, {"sat", "Saturday", ""}, {"sun", "Sunday", ""},
+}
+
+// Web is how the web server speaks and whom it answers.
+type Web struct {
+	// TLS12 also takes TLS 1.2. TLS 1.3 is always on.
+	TLS12 bool `json:"tls12"`
+	// Groups and Suites are values of the lists above, in the lists' order.
+	Groups []string `json:"groups"`
+	Suites []string `json:"suites"`
+	// HTTP3 also answers over QUIC, on UDP port 443.
+	HTTP3    bool     `json:"http3"`
+	Compress []string `json:"compress"`
+	// Restrict answers only requests for one of Names. Without it the web
+	// server answers under every name and address that reaches it.
+	Restrict bool     `json:"restrict"`
+	Names    []string `json:"names"`
+}
+
+// Updates is when the update run starts by itself.
+type Updates struct {
+	Automatic bool `json:"automatic"`
+	// Hour is the hour of the day, on the container's clock, after which the
+	// run starts on each of Days.
+	Hour int      `json:"hour"`
+	Days []string `json:"days"`
+}
+
+// Request is everything that is asked of root, as one file.
+type Request struct {
+	// Serial counts the changes, so that root's answer names what it answers.
+	Serial  int64   `json:"serial"`
+	Web     Web     `json:"web"`
+	Updates Updates `json:"updates"`
+	// UpdateNow is the serial at which an update run was last asked for.
+	UpdateNow int64 `json:"update_now"`
+}
+
+func values(options []Option) []string {
+	list := make([]string, len(options))
+	for i, option := range options {
+		list[i] = option.Value
+	}
+	return list
+}
+
+// Defaults is an installation nobody has changed: TLS 1.3 alone, the
+// post-quantum hybrid ahead of the classical groups, HTTP/1.1 and HTTP/2,
+// every name answered, and an update run each night after two.
+func Defaults() Request {
+	return Request{
+		Web: Web{
+			Groups:   []string{"x25519mlkem768", "x25519", "secp256r1", "secp384r1"},
+			Suites:   values(Suites),
+			Compress: values(Encodings),
+		},
+		Updates: Updates{Automatic: true, Hour: 2, Days: values(Days)},
+	}
+}
+
+// pick returns the chosen values that are in the list, in the list's order
+// and once each, and whether every chosen value was one of the list's.
+func pick(options []Option, chosen []string) ([]string, bool) {
+	list := []string{}
+	for _, option := range options {
+		if slices.Contains(chosen, option.Value) {
+			list = append(list, option.Value)
+		}
+	}
+	for _, value := range chosen {
+		if !slices.Contains(list, value) {
+			return nil, false
+		}
+	}
+	return list, true
+}
+
+// MaxNames is how many names the web server can be held to.
+const MaxNames = 16
+
+// Clean returns the choices in their one form, or what is wrong with them.
+func (w Web) Clean() (Web, error) {
+	var ok bool
+	if w.Groups, ok = pick(Groups, w.Groups); !ok {
+		return w, Problem("One of the key exchange groups is not one this page offers.")
+	}
+	if len(w.Groups) == 0 {
+		return w, Problem("At least one key exchange group has to stay on, or no browser can connect.")
+	}
+	if w.Suites, ok = pick(Suites, w.Suites); !ok {
+		return w, Problem("One of the cipher suites is not one this page offers.")
+	}
+	if w.TLS12 && len(w.Suites) == 0 {
+		return w, Problem("With TLS 1.2 on, at least one of its cipher suites has to stay on.")
+	}
+	if w.Compress, ok = pick(Encodings, w.Compress); !ok {
+		return w, Problem("One of the ways to compress is not one this page offers.")
+	}
+	names := []string{}
+	for _, name := range w.Names {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" || slices.Contains(names, name) {
+			continue
+		}
+		if !ValidName(name) {
+			return w, Problem("\"" + name + "\" is not a host name or an IPv4 address. A name is written without https:// and without a path, such as visitor.example.com.")
+		}
+		names = append(names, name)
+		// Counted as they come: a list of any length costs no more than this.
+		if len(names) > MaxNames {
+			return w, Problem("That is more names than the web server is held to. Sixteen is the most.")
+		}
+	}
+	w.Names = names
+	if w.Restrict && len(names) == 0 {
+		return w, Problem("To answer only certain names, the web server needs at least one name.")
+	}
+	return w, nil
+}
+
+// ValidName reports whether a text is a host name or an IPv4 address that
+// may stand in the web server's configuration.
+func ValidName(name string) bool {
+	if ip := net.ParseIP(name); ip != nil {
+		return ip.To4() != nil && !strings.Contains(name, ":")
+	}
+	return certs.ValidName(name) && !strings.Contains(name, "*")
+}
+
+// Clean returns the schedule in its one form, or what is wrong with it.
+func (u Updates) Clean() (Updates, error) {
+	var ok bool
+	if u.Days, ok = pick(Days, u.Days); !ok {
+		return u, Problem("One of the days is not a day of the week.")
+	}
+	if u.Hour < 0 || u.Hour > 23 {
+		return u, Problem("The hour has to be between 0 and 23.")
+	}
+	if u.Automatic && len(u.Days) == 0 {
+		return u, Problem("Automatic updates need at least one day to run on.")
+	}
+	return u, nil
+}
+
+// Clean returns the whole request in its one form.
+func (r Request) Clean() (Request, error) {
+	var err error
+	if r.Web, err = r.Web.Clean(); err != nil {
+		return r, err
+	}
+	if r.Updates, err = r.Updates.Clean(); err != nil {
+		return r, err
+	}
+	if r.Serial < 0 || r.UpdateNow < 0 || r.UpdateNow > r.Serial {
+		return r, Problem("The request's numbers are not in order.")
+	}
+	return r, nil
+}
+
+// Due reports whether the schedule starts a run now: it is on, today is one
+// of its days, its hour has come, and no run was started for today yet.
+// started is the day of the last scheduled start, as 2006-01-02.
+func (u Updates) Due(now time.Time, started string) bool {
+	day := Days[(int(now.Weekday())+6)%7].Value
+	return u.Automatic && slices.Contains(u.Days, day) && now.Hour() >= u.Hour && started != now.Format(time.DateOnly)
+}
+
+// Next returns when the schedule next starts a run, and false when it never
+// does.
+func (u Updates) Next(now time.Time) (time.Time, bool) {
+	if !u.Automatic {
+		return time.Time{}, false
+	}
+	for ahead := range 8 {
+		day := now.AddDate(0, 0, ahead)
+		at := time.Date(day.Year(), day.Month(), day.Day(), u.Hour, 0, 0, 0, now.Location())
+		if at.After(now) && slices.Contains(u.Days, Days[(int(at.Weekday())+6)%7].Value) {
+			return at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// Where the web server's files are. The configuration names the first two,
+// and root's run writes all of them.
+const (
+	CertificateFile = "/etc/visitor/tls/cert.pem"
+	KeyFile         = "/etc/visitor/tls/key.pem"
+	Socket          = "/run/visitor/visitor.sock"
+)
+
+// Caddyfile returns the web server's whole configuration for these choices,
+// which have to be clean. deploy/caddy/Caddyfile is this text for the
+// defaults, and a test holds it to that.
+func (w Web) Caddyfile() string {
+	var b strings.Builder
+	b.WriteString(`# Caddy terminates TLS and hands every request to the service on its Unix
+# socket. This text is made by the service's own code from the choices on the
+# Web server page (internal/system): the file in the repository is what the
+# defaults make, and an installation whose choices differ runs the same text
+# with its own lines in the marked places.
+#
+# The security headers are set by the service, where its tests cover them.
+# No access log is kept: a search's URL holds what an admin typed, which can
+# be a visitor's name. The service's own log names the route instead.
+{
+	# No admin endpoint: nothing on the container can reconfigure Caddy. A
+	# change to this file takes a restart, which root's own run does.
+	admin off
+	persist_config off
+	# The certificate is two files. Caddy asks no certificate authority for
+	# anything.
+	auto_https off
+	servers {
+		# A choice: HTTP/3 as well, which opens UDP port 443.
+		protocols h1 h2`)
+	if w.HTTP3 {
+		b.WriteString(" h3")
+	}
+	b.WriteString(`
+	}
+	log {
+		output file /var/log/caddy/caddy.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+	}
+}
+
+https:// {
+	tls ` + CertificateFile + ` ` + KeyFile + ` {
+		# Choices: TLS 1.2 as well, the key exchange groups, and the cipher
+		# suites of TLS 1.2.
+		protocols `)
+	if w.TLS12 {
+		b.WriteString("tls1.2 ")
+	}
+	b.WriteString("tls1.3\n\t\tcurves " + strings.Join(w.Groups, " ") + "\n")
+	if w.TLS12 {
+		b.WriteString("\t\tciphers " + strings.Join(w.Suites, " ") + "\n")
+	}
+	b.WriteString("\t}\n")
+	if w.Restrict {
+		b.WriteString("\t# A choice: a request for any other name is not answered.\n\t@stranger not host " +
+			strings.Join(w.Names, " ") + "\n\tabort @stranger\n")
+	}
+	if len(w.Compress) > 0 {
+		b.WriteString("\tencode " + strings.Join(w.Compress, " ") + "\n")
+	}
+	b.WriteString(`	reverse_proxy unix/` + Socket + `
+}
+
+http:// {
+	redir https://{host}{uri} permanent
+}
+`)
+	return b.String()
+}
+
+// The files of the hand-over, in the folder Folder of the data directory.
+const (
+	Folder      = "system"
+	RequestFile = "request.json"
+	// Offered is a certificate with its chain and its key, in one file, for
+	// root to take. Root removes it once it has looked at it, taken or not.
+	Offered = "offer.pem"
+	// PendingKey and PendingCSR are a signing request that waits for its
+	// authority's answer. They never leave the folder.
+	PendingKey = "pending.key"
+	PendingCSR = "pending.csr"
+	// MaxFile is the most any of them holds.
+	MaxFile = 1 << 20
+)
+
+// The files of root's answer, in a folder the service may read and not
+// write.
+const (
+	StatusFile = "system.json"
+	// ServedFile is a copy of the certificate the web server has, without
+	// its key.
+	ServedFile = "certificate.pem"
+	// UpdateFile is what the last update run left: its notes, line by line.
+	UpdateFile = "status"
+)
+
+// Status is root's answer.
+type Status struct {
+	// Serial is the request this answers.
+	Serial int64     `json:"serial"`
+	At     time.Time `json:"at"`
+	// Problem says why what was asked for is not in place. Root put back
+	// what there was before.
+	Problem string `json:"problem,omitempty"`
+	// Caddy is the web server's version.
+	Caddy string `json:"caddy,omitempty"`
+	// Zone is the container's clock, which the schedule is read on.
+	Zone string `json:"zone,omitempty"`
+	// Started is when an update run was last started from here.
+	Started time.Time `json:"started,omitzero"`
+}
+
+// ReadRequest reads a request, strictly: an unknown field, anything after
+// the request or a choice outside the lists is an error. Both sides read
+// with it.
+func ReadRequest(text []byte) (Request, error) {
+	var request Request
+	decoder := json.NewDecoder(strings.NewReader(string(text)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		return Request{}, Problem("The request file is not what the service writes.")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return Request{}, Problem("The request file is not what the service writes.")
+	}
+	return request.Clean()
+}
+
+// Desk is the service's side of the hand-over.
+type Desk struct {
+	root    *os.Root
+	answers string
+	// mu makes a change read, count and write as one.
+	mu sync.Mutex
+}
+
+// Open returns the service's side. root is the data directory, and answers
+// the folder root's run answers in.
+func Open(root *os.Root, answers string) (*Desk, error) {
+	if err := root.MkdirAll(Folder, 0o700); err != nil {
+		return nil, err
+	}
+	return &Desk{root: root, answers: answers}, nil
+}
+
+func (d *Desk) read(name string) ([]byte, error) {
+	return d.root.ReadFile(filepath.Join(Folder, name))
+}
+
+// write puts a file in place whole or not at all, and on the disk before it
+// has its name: a file cut short by a power cut would read as no request.
+func (d *Desk) write(name string, body []byte) error {
+	path := filepath.Join(Folder, name)
+	file, err := d.root.OpenFile(path+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(body)
+	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return d.root.Rename(path+".new", path)
+}
+
+// Request returns what is asked for now. With no request, or one that
+// cannot be read, that is the defaults: root's run reads it the same way.
+func (d *Desk) Request() Request {
+	text, err := d.read(RequestFile)
+	if err != nil {
+		return Defaults()
+	}
+	request, err := ReadRequest(text)
+	if err != nil {
+		return Defaults()
+	}
+	return request
+}
+
+// Waiting reports whether root has yet to answer the request as it is now.
+func (d *Desk) Waiting() bool {
+	request := d.Request()
+	return request.Serial > 0 && d.Status().Serial < request.Serial
+}
+
+// change stores the request after edit changed it, under the next serial.
+func (d *Desk) change(edit func(*Request) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	request := d.Request()
+	if err := edit(&request); err != nil {
+		return err
+	}
+	request.Serial++
+	request, err := request.Clean()
+	if err != nil {
+		return err
+	}
+	text, err := json.MarshalIndent(request, "", "\t")
+	if err != nil {
+		return err
+	}
+	return d.write(RequestFile, append(text, '\n'))
+}
+
+// SaveWeb asks for the web server's choices.
+func (d *Desk) SaveWeb(web Web) error {
+	return d.change(func(r *Request) error { r.Web = web; return nil })
+}
+
+// SaveUpdates asks for the schedule.
+func (d *Desk) SaveUpdates(updates Updates) error {
+	return d.change(func(r *Request) error { r.Updates = updates; return nil })
+}
+
+// UpdateNow asks for an update run within the minute.
+func (d *Desk) UpdateNow() error {
+	return d.change(func(r *Request) error { r.UpdateNow = r.Serial + 1; return nil })
+}
+
+// Offer hands a certificate and its key to root, as one file, so that root
+// never finds the one without the other. The key is in the data directory,
+// which only the service reads, until root's run has taken it: a minute at
+// most.
+func (d *Desk) Offer(bundle *certs.Bundle) error {
+	certificate, key, err := bundle.PEM()
+	if err != nil {
+		return err
+	}
+	return d.change(func(*Request) error {
+		return d.write(Offered, append(certificate, key...))
+	})
+}
+
+// Pending returns the signing request that waits for its answer, and its
+// key.
+func (d *Desk) Pending() (request []byte, key crypto.Signer, ok bool) {
+	request, err := d.read(PendingCSR)
+	if err != nil {
+		return nil, nil, false
+	}
+	text, err := d.read(PendingKey)
+	if err != nil {
+		return nil, nil, false
+	}
+	key, err = certs.ReadKey(text)
+	return request, key, err == nil
+}
+
+// SetPending keeps a signing request and its key until the answer comes.
+func (d *Desk) SetPending(key crypto.Signer, request []byte) error {
+	text, err := certs.KeyPEM(key)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.write(PendingKey, text), d.write(PendingCSR, request))
+}
+
+// DropPending forgets the signing request and its key.
+func (d *Desk) DropPending() error {
+	var errs []error
+	for _, name := range []string{PendingKey, PendingCSR} {
+		if err := d.root.Remove(filepath.Join(Folder, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// answer reads one of root's files. A link there leads nowhere else.
+func (d *Desk) answer(name string) ([]byte, error) {
+	file, err := os.OpenInRoot(d.answers, name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, MaxFile))
+}
+
+// Status returns root's answer. No answer yet is the zero value.
+func (d *Desk) Status() Status {
+	var status Status
+	if text, err := d.answer(StatusFile); err == nil {
+		// A file that does not parse is no answer.
+		_ = json.Unmarshal(text, &status)
+	}
+	return status
+}
+
+// Served returns the certificate the web server has, and the chain it sends
+// with it. Nothing is returned until root's run has copied it.
+func (d *Desk) Served() (leaf *x509.Certificate, chain []*x509.Certificate) {
+	text, err := d.answer(ServedFile)
+	if err != nil {
+		return nil, nil
+	}
+	list, err := certs.ReadChain(text)
+	if err != nil || len(list) == 0 {
+		return nil, nil
+	}
+	return list[0], list[1:]
+}
+
+// UpdateNotes returns what the last update run left, line by line.
+func (d *Desk) UpdateNotes() []string {
+	text, err := d.answer(UpdateFile)
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for line := range strings.Lines(string(text)) {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}

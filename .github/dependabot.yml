@@ -1,0 +1,13 @@
+# Dependabot opens pull requests for the Go modules. They are never merged
+# automatically: there is no CI, so each one is checked in the lab first.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    vendor: true
+    ignore:
+      # modernc.org/sqlite needs the exact libc version its own go.mod pins,
+      # so libc moves only when sqlite moves it.
+      - dependency-name: modernc.org/libc

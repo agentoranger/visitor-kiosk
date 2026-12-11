@@ -1,0 +1,51 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+<p class="lead">A site is one building with a lobby. Its code is what the record, a tablet and a Host's access name it by, and its time zone decides when its day begins and ends.</p>
+
+<section class="card">
+<h2>Add a site</h2>
+<form method="post" action="/admin/sites" class="fields">
+  <label>Code, 2 to 8 letters or digits <input name="code" value="{{.Code}}" required minlength="2" maxlength="8" pattern="[A-Za-z0-9]{2,8}" placeholder="HQ" autocapitalize="characters" spellcheck="false" autocomplete="off"></label>
+  <label>Name <input name="name" value="{{.Name}}" maxlength="60" placeholder="Head office" autocomplete="off"></label>
+  <label>Time zone <input name="zone" value="{{.Zone}}" required maxlength="64" list="zones" placeholder="America/New_York" spellcheck="false" autocomplete="off"></label>
+  <button class="primary">{{icon "add"}}<span>Add the site</span></button>
+</form>
+<datalist id="zones">{{range .Zones}}<option value="{{.}}">{{end}}</datalist>
+<p class="note">The code cannot be changed later, because the record names it. Any zone of the time zone database can be typed, such as Europe/Vienna.</p>
+</section>
+
+<section class="card">
+<h2>Sites</h2>
+{{if .Rows}}
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Code</th><th>Name and time zone</th><th>There now</th><th>Tablets</th><th></th></tr>
+  </thead>
+  <tbody>
+    {{range .Rows}}
+    <tr>
+      <td><strong>{{.Code}}</strong>{{if .First}} <span class="note">first</span>{{end}}</td>
+      <td>
+        <form method="post" action="/admin/sites">
+          <input type="hidden" name="code" value="{{.Code}}">
+          <input name="name" value="{{.Name}}" maxlength="60" autocomplete="off" aria-label="Name of {{.Code}}">
+          <input name="zone" value="{{.ZoneName}}" required maxlength="64" list="zones" spellcheck="false" autocomplete="off" aria-label="Time zone of {{.Code}}">
+          <button>Save</button>
+        </form>
+      </td>
+      <td>{{.Clock}}</td>
+      <td>{{.Tablets}}</td>
+      <td><form method="post" action="/admin/sites/{{.Code}}/remove"><button class="danger">Remove</button></form></td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+<p class="note">The first site's clock is the one the backup schedule runs on. A site with a registered tablet cannot be removed. Removing a site keeps its visits in the record, and takes away its expected guests and every Host's assignment to it.</p>
+{{else}}
+<p class="note">There is no site yet. Until there is one, no tablet can be registered and nobody can check in.</p>
+{{end}}
+</section>
+{{end}}

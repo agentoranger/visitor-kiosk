@@ -1,0 +1,83 @@
+{{define "content"}}
+{{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
+
+<section class="card">
+<h2>Make a local account</h2>
+<form method="post" action="/admin/users" class="fields">
+  <label>Sign-in name <input name="signin" value="{{.SignIn}}" required maxlength="64" pattern="[a-z0-9][a-z0-9._\-]*" autocapitalize="none" spellcheck="false" autocomplete="off"></label>
+  <label>Name <input name="name" value="{{.Name}}" required maxlength="100" autocomplete="off"></label>
+  <label>Role
+    <select name="role">
+      <option value="host"{{if eq .Role "host"}} selected{{end}}>Host</option>
+      <option value="administrator"{{if eq .Role "administrator"}} selected{{end}}>Administrator</option>
+    </select>
+  </label>
+  <label>First password, {{.MinPass}} characters or more <input type="password" name="password" required minlength="{{.MinPass}}" maxlength="128" autocomplete="new-password"></label>
+  <button class="primary">{{icon "add"}}<span>Make the account</span></button>
+</form>
+<p class="note">The account changes that password at its first sign-in. A Host sees nothing until it has a site.</p>
+</section>
+
+<section class="card">
+<h2>Everyone who may sign in</h2>
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Name</th><th>Signs in through</th><th>Role</th><th>Sites</th><th>Second factor</th><th>Last sign-in</th><th></th></tr>
+  </thead>
+  <tbody>
+    {{range .Rows}}
+    <tr>
+      <td>{{.Name}}{{if .SignIn}} <span class="note">({{.SignIn}})</span>{{end}}{{if .Self}} <span class="note">you</span>{{end}}{{if .Disabled}} <strong>Disabled</strong>{{end}}</td>
+      <td>{{.Source}}{{if .Given}} <span class="note">password not yet chosen</span>{{end}}</td>
+      <td>
+        {{if .Local}}
+        <form method="post" action="/admin/users/{{.ID}}">
+          <input type="hidden" name="action" value="role">
+          <select name="role" aria-label="Role of {{.Name}}">
+            <option value="host"{{if .Host}} selected{{end}}>Host</option>
+            <option value="administrator"{{if not .Host}} selected{{end}}>Administrator</option>
+          </select>
+          <button>Save</button>
+        </form>
+        {{else}}{{.Role}}{{end}}
+      </td>
+      <td>
+        {{if .Host}}
+        <form method="post" action="/admin/users/{{.ID}}">
+          <input type="hidden" name="action" value="sites">
+          {{range .Sites}}<label class="choice"><input type="checkbox" name="site" value="{{.Code}}"{{if .On}} checked{{end}}> {{.Code}}</label>
+          {{end}}<button>Save</button>
+        </form>
+        {{else}}<span class="note">All</span>{{end}}
+      </td>
+      <td>
+        {{if .Factor}}
+        <form method="post" action="/admin/users/{{.ID}}">
+          <input type="hidden" name="action" value="factor-off">
+          On <button>Turn off</button>
+        </form>
+        {{else}}<span class="note">Off</span>{{end}}
+      </td>
+      <td>{{.Seen}}</td>
+      <td>
+        {{if .Local}}
+        <form method="post" action="/admin/users/{{.ID}}">
+          <input type="hidden" name="action" value="password">
+          <input type="password" name="password" required minlength="{{$.MinPass}}" maxlength="128" autocomplete="new-password" aria-label="A new password for {{.Name}}" placeholder="A new password">
+          <button>Set</button>
+        </form>
+        {{end}}
+        <form method="post" action="/admin/users/{{.ID}}">
+          {{if .Disabled}}<input type="hidden" name="action" value="enable"><button>Enable</button>
+          {{else if not .Self}}<input type="hidden" name="action" value="disable"><button>Disable</button>{{end}}
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+</section>
+{{end}}

@@ -1,0 +1,111 @@
+{{define "content"}}
+{{with .Failed}}<p class="problem" role="alert">{{.}}</p>{{end}}
+{{with .Refused}}<p class="problem" role="alert">{{.}}</p>{{end}}
+
+<div class="columns">
+<section class="card">
+<h2>The last backup</h2>
+{{with .Last}}
+<dl>
+  <dt>When</dt><dd>{{.When}}</dd>
+  <dt>Result</dt><dd>{{if .OK}}It worked.{{else}}It failed: {{.Error}}{{end}}</dd>
+  <dt>File</dt><dd><code>{{.File}}</code></dd>
+  <dt>Destination</dt><dd>{{.Destination}}</dd>
+</dl>
+{{else}}
+<p class="note">No backup was made yet.</p>
+{{end}}
+</section>
+
+<section class="card">
+<h2>By hand</h2>
+<p class="note">Back up now runs the same job as the schedule, which is also how a new destination is tested. Download takes a fresh snapshot and sends it to this browser.</p>
+<div class="filters">
+  <form method="post" action="/admin/backup/run"><button class="primary">{{icon "backup"}}<span>Back up now</span></button></form>
+  <a class="button" href="/admin/backup/download">{{icon "download"}}<span>Download a snapshot</span></a>
+</div>
+</section>
+</div>
+
+<section class="card">
+<h2>Schedule and destination</h2>
+<p class="note">A backup is a snapshot of the database in a file named for the weekday, so seven are kept, here and at the destination, each replacing the one of a week before. The container itself is never backed up: one script rebuilds it.</p>
+<form method="post" action="/admin/backup" class="stack wide">
+  <fieldset>
+    <legend>Schedule</legend>
+    <label class="choice"><input type="radio" name="schedule" value="off"{{if eq .Settings.Schedule "off"}} checked{{end}}> Off</label>
+    <label class="choice"><input type="radio" name="schedule" value="daily"{{if eq .Settings.Schedule "daily"}} checked{{end}}> Every day</label>
+    <label>At, on the clock of {{.Zone}} <input type="time" name="time" required value="{{.Settings.Time}}"></label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Destination</legend>
+    <label class="choice"><input type="radio" name="destination" value="local"{{if eq .Settings.Destination "local"}} checked{{end}}> This container only</label>
+    <label class="choice"><input type="radio" name="destination" value="ssh"{{if eq .Settings.Destination "ssh"}} checked{{end}}> SSH</label>
+    <label class="choice"><input type="radio" name="destination" value="smb"{{if eq .Settings.Destination "smb"}} checked{{end}}> SMB</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>SSH</legend>
+    <div class="fields">
+      <label>Host <input name="ssh_host" maxlength="255" spellcheck="false" value="{{.Settings.SSHHost}}"></label>
+      <label>Port <input name="ssh_port" inputmode="numeric" size="5" value="{{.Settings.SSHPort}}"></label>
+      <label>User <input name="ssh_user" maxlength="255" spellcheck="false" value="{{.Settings.SSHUser}}"></label>
+      <label>Folder <input name="ssh_folder" maxlength="255" spellcheck="false" value="{{.Settings.SSHFolder}}"></label>
+    </div>
+    {{if .PublicKey}}
+    <p class="note">The service signs in with its own key and no password. Install this public key for the user on the target:</p>
+    <p><code>{{.PublicKey}}</code></p>
+    {{else}}
+    <p class="note">The service makes its own key pair when SSH is first chosen, and this page then shows the public key to install on the target. No password is typed.</p>
+    {{end}}
+    {{if .HostKeys}}
+    <p class="note">The target's host key was recorded at the first connection. Compare it with the target's own; a copy fails if it ever changes.</p>
+    <ul>
+      {{range .HostKeys}}<li><code>{{.}}</code></li>
+      {{end}}
+    </ul>
+    <label class="choice"><input type="checkbox" name="forget" value="1"> Forget the recorded host key, because the target was rebuilt</label>
+    {{end}}
+  </fieldset>
+
+  <fieldset>
+    <legend>SMB</legend>
+    <div class="fields">
+      <label>Server <input name="smb_server" maxlength="255" spellcheck="false" value="{{.Settings.SMBServer}}"></label>
+      <label>Share <input name="smb_share" maxlength="255" spellcheck="false" value="{{.Settings.SMBShare}}"></label>
+      <label>Folder <input name="smb_folder" maxlength="255" spellcheck="false" value="{{.Settings.SMBFolder}}"></label>
+      <label>User <input name="smb_user" maxlength="255" spellcheck="false" value="{{.Settings.SMBUser}}"></label>
+      <label>Domain <input name="smb_domain" maxlength="255" spellcheck="false" value="{{.Settings.SMBDomain}}"></label>
+      <label>Password <input type="password" name="smb_password" maxlength="255" autocomplete="new-password"{{if .HasPassword}} placeholder="stored; leave empty to keep"{{end}}></label>
+    </div>
+    <p class="note">The password is stored once and never shown again. The copy speaks SMB 3 or newer and is encrypted.</p>
+  </fieldset>
+
+  <p class="note">Host, user, share and domain may hold letters, digits, dots, hyphens and underscores; a folder also forward slashes.</p>
+  {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <button class="primary">{{icon "save"}}<span>Save</span></button>
+</form>
+</section>
+
+<div class="columns">
+<section class="card risky">
+<h2>Restore from a file</h2>
+<p class="note">A restore replaces the whole database with a snapshot, its sites, settings and look included. The file is checked first and refused unless it is a whole kiosk database whose record passes Verify. The database it replaces is kept on the container for seven days, the new record starts with an event that names the old one, and the service's log names you. The service restarts, and every admin signs in again.</p>
+<form method="post" action="/admin/backup/restore" enctype="multipart/form-data" class="stack">
+  <label><span>Type <code>{{.Host}}</code> to confirm</span> <input name="confirm" required pattern="{{.HostPattern}}" autocomplete="off" spellcheck="false"></label>
+  <label>The snapshot file <input type="file" name="file" required></label>
+  <button class="danger">Replace the database with this file</button>
+</form>
+</section>
+
+<section class="card risky">
+<h2>Reset</h2>
+<p class="note">A reset replaces the database with an empty one: no visits, no NDA text, no enrolled kiosks. The sites, the settings and the look stay. It exists to clear test data before going live. The database it replaces is kept on the container for seven days, and the new record starts with an event that names the old one. Every tablet then shows its attention page until an NDA text is published and the tablet is enrolled again.</p>
+<form method="post" action="/admin/backup/reset" class="stack">
+  <label><span>Type <code>{{.Host}}</code> to confirm</span> <input name="confirm" required pattern="{{.HostPattern}}" autocomplete="off" spellcheck="false"></label>
+  <button class="danger">Replace the database with an empty one</button>
+</form>
+</section>
+</div>
+{{end}}

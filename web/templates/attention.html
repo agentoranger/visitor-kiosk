@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+{{if not .Enroll}}<meta http-equiv="refresh" content="60">
+{{end}}<title>Visitor check-in</title>
+<link rel="icon" href="{{.Static}}/icon.svg">
+<link rel="stylesheet" href="{{.Styles}}/kiosk.css">
+</head>
+<body>
+<main>
+<section aria-labelledby="attention-title">
+  <h1 id="attention-title">This kiosk needs attention</h1>
+  <p class="lead">Please ask your host or the front desk to sign you in.</p>
+  {{if .Enroll}}
+  <form method="post" action="/enroll" autocomplete="off">
+    <label>Enrollment code
+      <input name="code" required minlength="8" maxlength="8" inputmode="text" autocapitalize="characters" enterkeyhint="go" autocomplete="off" spellcheck="false">
+    </label>
+    {{with .Message}}<p class="problem" role="alert">{{.}}</p>{{end}}
+    <div class="actions">
+      <button class="primary">Enroll this tablet</button>
+    </div>
+  </form>
+  {{end}}
+</section>
+</main>
+</body>
+</html>

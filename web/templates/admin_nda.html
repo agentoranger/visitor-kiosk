@@ -1,0 +1,42 @@
+{{define "content"}}
+{{with .Current}}
+<section class="card">
+<h2>In use: version {{.ID}}</h2>
+<p class="note">Published {{.Published}} by {{.By}}. SHA-256 of the text: <code>{{.SHA256}}</code></p>
+<div class="nda">
+  {{range $.Text}}<p>{{.}}</p>
+  {{end}}
+</div>
+</section>
+{{else}}
+<p class="problem" role="alert">No NDA text is published. Until one is, every kiosk shows its attention page and nobody can check in.</p>
+{{end}}
+
+<section class="card">
+<h2>Publish a new text</h2>
+<p class="note">The new text is what guests agree to from then on, and every idle kiosk shows it within a minute. Earlier visits keep the text they agreed to. A published text cannot be changed or removed. Leave an empty line between paragraphs.</p>
+<form method="post" action="/admin/nda" class="stack wide">
+  <label>The text <textarea name="text" rows="16" required>{{.Draft}}</textarea></label>
+  {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <button class="primary">{{icon "agreement"}}<span>Publish</span></button>
+</form>
+</section>
+
+{{if .History}}
+<section class="card">
+<h2>Every version</h2>
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>Version</th><th>Published</th><th>By</th><th>SHA-256</th></tr>
+  </thead>
+  <tbody>
+    {{range .History}}
+    <tr><td>{{.ID}}</td><td>{{.Published}}</td><td>{{.By}}</td><td><code>{{.SHA256}}</code></td></tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+</section>
+{{end}}
+{{end}}

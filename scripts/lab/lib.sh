@@ -1,0 +1,251 @@
+#!/bin/sh
+# Shared functions of the lab harness. Sourced, never run.
+#
+# The harness talks to one Proxmox host through its API and works inside the
+# containers it creates over SSH, because the API cannot run a command in a
+# container. Its fence is in this file: the host allow-list and the pinned
+# certificate (lab_init), and the VMID range and the tag (lab_owned), which
+# every function that changes or destroys a container goes through.
+
+LAB_TAG=visitor-kiosk-lab
+LAB_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+LAB_STATE=$LAB_ROOT/.lab
+LAB_KEY=$LAB_STATE/id_ed25519
+
+die() {
+  printf 'lab: %s\n' "$*" >&2
+  exit 1
+}
+
+say() {
+  printf 'lab: %s\n' "$*" >&2
+}
+
+# lab_init reads .env.lab and refuses to go on unless the API host is the one
+# the file allows and presents the certificate the file records.
+lab_init() {
+  [ -f "$LAB_ROOT/.env.lab" ] || die ".env.lab is missing"
+  # shellcheck disable=SC1091
+  . "$LAB_ROOT/.env.lab"
+  for name in LAB_API_URL LAB_API_HOST_ALLOWED LAB_API_FINGERPRINT LAB_TOKEN_ID \
+    LAB_TOKEN_SECRET LAB_NODE LAB_STORAGE LAB_BRIDGE LAB_VMID_FIRST LAB_VMID_LAST; do
+    eval "value=\${$name:-}"
+    # shellcheck disable=SC2154
+    [ -n "$value" ] || die "$name is not set in .env.lab"
+  done
+
+  lab_hostport=${LAB_API_URL#https://}
+  lab_hostport=${lab_hostport%%/*}
+  [ "${lab_hostport%:*}" = "$LAB_API_HOST_ALLOWED" ] ||
+    die "the API host ${lab_hostport%:*} is not the allowed lab host"
+
+  lab_cert=$(echo | openssl s_client -connect "$lab_hostport" \
+    -servername "$LAB_API_HOST_ALLOWED" 2>/dev/null | openssl x509 2>/dev/null) ||
+    die "cannot read the certificate of $lab_hostport"
+  lab_seen=$(printf '%s\n' "$lab_cert" | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)
+  [ "$lab_seen" = "$LAB_API_FINGERPRINT" ] ||
+    die "the certificate of $lab_hostport is not the recorded one ($lab_seen)"
+  LAB_PIN=$(printf '%s\n' "$lab_cert" | openssl x509 -noout -pubkey |
+    openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64)
+
+  mkdir -p "$LAB_STATE"
+  if [ ! -f "$LAB_KEY" ]; then
+    ssh-keygen -q -t ed25519 -N '' -C "$LAB_TAG" -f "$LAB_KEY"
+  fi
+}
+
+# api METHOD PATH [curl arguments]: one API call. Prints the response body and
+# fails on a transport error or an HTTP status of 400 or more.
+api() {
+  api_method=$1
+  api_path=$2
+  shift 2
+  api_out=$(curl --silent --show-error --max-time 60 --insecure \
+    --pinnedpubkey "sha256//$LAB_PIN" --request "$api_method" \
+    --header "Authorization: PVEAPIToken=${LAB_TOKEN_ID}=${LAB_TOKEN_SECRET}" \
+    --write-out '\n%{http_code}' "$@" "${LAB_API_URL}/api2/json${api_path}") || return 1
+  api_code=${api_out##*
+}
+  api_body=${api_out%
+*}
+  printf '%s\n' "$api_body"
+  [ "$api_code" -lt 400 ]
+}
+
+# json_field NAME: the first string or number value of that name on stdin.
+json_field() {
+  sed -n 's/.*"'"$1"'":"\{0,1\}\([^",}]*\).*/\1/p' | head -n 1
+}
+
+# wait_task UPID: waits for a Proxmox task and fails unless it ended OK.
+wait_task() {
+  task=$(printf '%s' "$1" | sed 's/:/%3A/g; s/@/%40/g')
+  tries=0
+  while [ "$tries" -lt 300 ]; do
+    status=$(api GET "/nodes/$LAB_NODE/tasks/$task/status") || die "cannot read task $1"
+    case $status in
+    *'"status":"stopped"'*)
+      case $status in
+      # A task that ended with warnings did its work: creating a Debian
+      # container warns that systemd may want nesting, for one.
+      *'"exitstatus":"OK"'* | *'"exitstatus":"WARNINGS'*) return 0 ;;
+      *) die "task failed: $(printf '%s' "$status" | json_field exitstatus)" ;;
+      esac
+      ;;
+    esac
+    tries=$((tries + 1))
+    sleep 2
+  done
+  die "task $1 did not end"
+}
+
+in_range() {
+  [ "$1" -ge "$LAB_VMID_FIRST" ] && [ "$1" -le "$LAB_VMID_LAST" ]
+}
+
+# lab_owned VMID: true only for a container inside the range that carries the
+# harness's tag. Nothing is stopped, changed or destroyed without it.
+lab_owned() {
+  in_range "$1" || return 1
+  owned_config=$(api GET "/nodes/$LAB_NODE/lxc/$1/config" 2>/dev/null) || return 1
+  case $(printf '%s' "$owned_config" | json_field tags) in
+  *"$LAB_TAG"*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# lab_list: the VMIDs of the harness's containers, one a line.
+lab_list() {
+  list=$(api GET "/nodes/$LAB_NODE/lxc") || die "cannot list containers"
+  printf '%s' "$list" | grep -o '"vmid":"\{0,1\}[0-9]*' | grep -o '[0-9]*$' | while read -r id; do
+    if lab_owned "$id"; then
+      printf '%s\n' "$id"
+    fi
+  done
+}
+
+# lab_note VMID: the description the harness gave a container, as
+# "role=<role> created=<seconds since 1970>".
+lab_note() {
+  api GET "/nodes/$LAB_NODE/lxc/$1/config" | json_field description
+}
+
+# lab_free_vmid: the first VMID of the range that no guest has.
+lab_free_vmid() {
+  used=$(api GET "/cluster/resources?type=vm") || die "cannot list guests"
+  used=$(printf '%s' "$used" | grep -o '"vmid":"\{0,1\}[0-9]*' | grep -o '[0-9]*$')
+  id=$LAB_VMID_FIRST
+  while [ "$id" -le "$LAB_VMID_LAST" ]; do
+    if ! printf '%s\n' "$used" | grep -qx "$id" &&
+      ! api GET "/nodes/$LAB_NODE/lxc/$id/config" >/dev/null 2>&1; then
+      printf '%s\n' "$id"
+      return 0
+    fi
+    id=$((id + 1))
+  done
+  die "no free VMID between $LAB_VMID_FIRST and $LAB_VMID_LAST"
+}
+
+# lab_mac VMID: the network address of a container's card, which is the
+# VMID's own and always the same: a container that is made again under a
+# VMID asks the DHCP server as the one before it did, and is given that
+# one's lease. With an address Proxmox picked at random, every container
+# ever made held a lease of its own until it ran out, and the pool with it.
+# The first byte marks the address as locally administered.
+lab_mac() {
+  printf '02:56:4B:00:%02X:%02X\n' $(($1 / 256)) $(($1 % 256))
+}
+
+# lab_create ROLE TEMPLATE MEMORY_MB DISK_GB CORES: creates and starts an
+# unprivileged container with the harness's tag and key. Prints its VMID.
+lab_create() {
+  create_id=$(lab_free_vmid)
+  create_net="name=eth0,bridge=$LAB_BRIDGE,hwaddr=$(lab_mac "$create_id")"
+  if [ -n "${LAB_VLAN:-}" ]; then
+    create_net="$create_net,tag=$LAB_VLAN"
+  fi
+  if [ "${LAB_NET:-dhcp}" = dhcp ]; then
+    create_net="$create_net,ip=dhcp"
+  else
+    die "only LAB_NET=dhcp is supported"
+  fi
+  say "creating container $create_id ($1)"
+  upid=$(api POST "/nodes/$LAB_NODE/lxc" \
+    --data-urlencode "vmid=$create_id" \
+    --data-urlencode "ostemplate=$2" \
+    --data-urlencode "hostname=$LAB_TAG-$1-$create_id" \
+    --data-urlencode "storage=$LAB_STORAGE" \
+    --data-urlencode "rootfs=$LAB_STORAGE:$4" \
+    --data-urlencode "memory=$3" \
+    --data-urlencode "swap=0" \
+    --data-urlencode "cores=$5" \
+    --data-urlencode "net0=$create_net" \
+    --data-urlencode "unprivileged=1" \
+    --data-urlencode "onboot=0" \
+    --data-urlencode "start=1" \
+    --data-urlencode "tags=$LAB_TAG" \
+    --data-urlencode "description=role=$1 created=$(date +%s)" \
+    --data-urlencode "ssh-public-keys=$(cat "$LAB_KEY.pub")") ||
+    die "cannot create a container: $upid"
+  wait_task "$(printf '%s' "$upid" | json_field data)"
+  printf '%s\n' "$create_id"
+}
+
+# lab_destroy VMID: stops and destroys one of the harness's own containers.
+lab_destroy() {
+  lab_owned "$1" || die "refusing to destroy $1: not a harness container"
+  say "destroying container $1"
+  if upid=$(api POST "/nodes/$LAB_NODE/lxc/$1/status/stop" 2>/dev/null); then
+    wait_task "$(printf '%s' "$upid" | json_field data)"
+  fi
+  upid=$(api DELETE "/nodes/$LAB_NODE/lxc/$1?purge=1&force=1") || die "cannot destroy $1: $upid"
+  wait_task "$(printf '%s' "$upid" | json_field data)"
+}
+
+# lab_address VMID: waits for the container's IPv4 address and prints it.
+lab_address() {
+  tries=0
+  while [ "$tries" -lt 60 ]; do
+    address=$(api GET "/nodes/$LAB_NODE/lxc/$1/interfaces" 2>/dev/null |
+      grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | grep -v '^127\.' | head -n 1) || true
+    if [ -n "$address" ]; then
+      printf '%s\n' "$address"
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 2
+  done
+  die "container $1 got no address"
+}
+
+# The containers are throwaway and their host keys with them, so the keys are
+# neither checked nor kept.
+lab_ssh() {
+  ssh_address=$1
+  shift
+  ssh -i "$LAB_KEY" -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    "root@$ssh_address" "$@"
+}
+
+# lab_wait_ssh ADDRESS: waits until the container takes an SSH sign-in.
+lab_wait_ssh() {
+  tries=0
+  while [ "$tries" -lt 60 ]; do
+    if lab_ssh "$1" true 2>/dev/null; then
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 2
+  done
+  die "no SSH sign-in at $1"
+}
+
+# lab_push ADDRESS: replaces /src in the container with the working tree, as
+# git sees it: tracked files and new ones, never an ignored one, so that
+# .env.lab and the harness's key stay on the workstation.
+lab_push() {
+  (cd "$LAB_ROOT" && git ls-files -co --exclude-standard -z |
+    tar --null --no-recursion --ignore-failed-read --owner=0 --group=0 -T - -cf - 2>/dev/null) |
+    lab_ssh "$1" 'rm -rf /src && mkdir /src && tar --no-same-owner -xf - -C /src'
+}
