@@ -4,7 +4,7 @@
 <p class="lead">The look of the staff pages and of every tablet: three colours for light, three for dark, and a few choices of style. Every other colour on a page is mixed from those three. Below them, what the tablet's first page shows: your logo, a welcome message and a background.</p>
 
 <section class="card">
-<h2>Ready-made looks</h2>
+<h2>Themes</h2>
 <form method="post" action="/admin/appearance" class="presets">
   {{range .Presets}}<button name="preset" value="{{.Name}}"{{if .On}} class="on" aria-pressed="true"{{end}}>
     <svg viewBox="0 0 96 40" aria-hidden="true" focusable="false">
@@ -19,7 +19,7 @@
 </section>
 
 <section class="card">
-<h2>Your own</h2>
+<h2>Custom Theme</h2>
 <form method="post" action="/admin/appearance" class="stack wide">
   <fieldset>
     <legend>Mode</legend>
@@ -83,7 +83,7 @@
 </section>
 
 <section class="card">
-<h2>Welcome message</h2>
+<h2>Welcome Message</h2>
 <form method="post" action="/admin/appearance/welcome" class="stack wide">
   <label>The line under the logo on the tablet's first page <input name="welcome" value="{{.Welcome}}" maxlength="200" autocomplete="off"></label>
   <p class="note">Leave it empty for none: the page then shows no line and keeps no room for one.</p>
@@ -102,7 +102,7 @@
 {{end}}<p class="note">{{.Note}}</p>
 <form method="post" action="/admin/appearance/background" enctype="multipart/form-data" class="stack wide">
   <fieldset>
-    <legend>Behind the tablet's screens</legend>
+    <legend>Kiosk Background</legend>
     <label class="choice"><input type="radio" name="background" value="none"{{if eq $.Background "none"}} checked{{end}}> Nothing: the look's own page</label>
     <label class="choice"><input type="radio" name="background" value="color"{{if eq $.Background "color"}} checked{{end}}> A solid colour <input type="color" name="color" value="{{$.Backdrop}}" aria-label="The background colour"></label>
     <label class="choice"><input type="radio" name="background" value="media"{{if eq $.Background "media"}} checked{{end}}> {{if .File.Name}}The picture or video above{{else}}A picture or a video{{end}}</label>

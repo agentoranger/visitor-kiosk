@@ -41,6 +41,7 @@ func newBox(t *testing.T) *box {
 		Key:         filepath.Join(folder, "etc", "tls", "key.pem"),
 		Options:     filepath.Join(folder, "etc", "conf.d", "caddy"),
 		Lock:        filepath.Join(folder, "lock"),
+		Watch:       filepath.Join(folder, "watch"),
 		Update:      "visitor-update",
 	}}
 	for _, dir := range []string{b.paths.Data, b.paths.Answers, filepath.Dir(b.paths.Certificate)} {
@@ -373,6 +374,58 @@ func TestWhenAnUpdateRunStarts(t *testing.T) {
 	info, err := os.Stat(filepath.Join(b.paths.Web, stateFile))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("its mode: %v", err)
+	}
+
+	// A look at what a run would bring is asked for the same way, and started
+	// once. Asked for beside a run, the run is the answer to both.
+	later := night.AddDate(0, 0, 1).Add(time.Hour)
+	if err := b.desk.CheckNow(); err != nil {
+		t.Fatal(err)
+	}
+	if ran := b.run(later); ran != "started visitor-update --check" || !b.desk.Status().Started.Equal(later) {
+		t.Errorf("a look ran %q", ran)
+	}
+	if ran := b.run(later.Add(time.Minute)); ran != "" {
+		t.Errorf("a minute after the look ran %q", ran)
+	}
+	if err := errors.Join(b.desk.CheckNow(), b.desk.UpdateNow()); err != nil {
+		t.Fatal(err)
+	}
+	if ran := b.run(later.Add(2 * time.Minute)); ran != "started visitor-update --now" {
+		t.Errorf("a look and a run ran %q", ran)
+	}
+	if ran := b.run(later.Add(3 * time.Minute)); ran != "" {
+		t.Errorf("after the two ran %q", ran)
+	}
+}
+
+// Root's minute watches: it runs once when cron starts it, and again the
+// moment the service asks for something, and not in between.
+func TestTheMinuteRunsAgainWhenTheServiceAsks(t *testing.T) {
+	b := newBox(t)
+	// Nothing by itself, whatever the hour of the day this test runs at.
+	if err := b.desk.SaveUpdates(system.Updates{Hour: 2, Days: []string{"sat"}}); err != nil {
+		t.Fatal(err)
+	}
+	b.run(noon)
+	b.ran = nil
+	done := make(chan error, 1)
+	go func() {
+		done <- Watch(context.Background(), b.paths, b.tools(), 600*time.Millisecond, 5*time.Millisecond, time.Minute)
+	}()
+	time.Sleep(150 * time.Millisecond)
+	if err := b.desk.UpdateNow(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// Two runs: the one at the start, and the one the request brought.
+	if ran := strings.Join(b.ran, "\n"); ran != "caddy version\nstarted visitor-update --now\ncaddy version" {
+		t.Errorf("the minute ran %q", ran)
+	}
+	if status := b.desk.Status(); status.Serial != b.desk.Request().Serial || b.desk.Waiting() {
+		t.Errorf("the answer: %+v", status)
 	}
 }
 

@@ -106,6 +106,9 @@ type Request struct {
 	Updates Updates `json:"updates"`
 	// UpdateNow is the serial at which an update run was last asked for.
 	UpdateNow int64 `json:"update_now"`
+	// Check is the serial at which a look for a newer release, which changes
+	// nothing, was last asked for.
+	Check int64 `json:"check"`
 }
 
 func values(options []Option) []string {
@@ -223,7 +226,7 @@ func (r Request) Clean() (Request, error) {
 	if r.Updates, err = r.Updates.Clean(); err != nil {
 		return r, err
 	}
-	if r.Serial < 0 || r.UpdateNow < 0 || r.UpdateNow > r.Serial {
+	if r.Serial < 0 || r.UpdateNow < 0 || r.UpdateNow > r.Serial || r.Check < 0 || r.Check > r.Serial {
 		return r, Problem("The request's numbers are not in order.")
 	}
 	return r, nil
@@ -319,7 +322,12 @@ https:// {
 	if len(w.Compress) > 0 {
 		b.WriteString("\tencode " + strings.Join(w.Compress, " ") + "\n")
 	}
-	b.WriteString(`	reverse_proxy unix/` + Socket + `
+	b.WriteString(`	reverse_proxy unix/` + Socket + ` {
+		# While the service starts again, for a release or a restore, a request
+		# waits for it here and is answered by the new start: a tablet and a
+		# page that follows an update run ride the restart out.
+		lb_try_duration 15s
+	}
 }
 
 http:// {
@@ -353,7 +361,20 @@ const (
 	ServedFile = "certificate.pem"
 	// UpdateFile is what the last update run left: its notes, line by line.
 	UpdateFile = "status"
+	// OutputFile is everything the update run under way, or the last one,
+	// wrote as it went: the Updates page shows it while the run works.
+	OutputFile = "log"
 )
+
+// RunEnded is in the line an update run ends its output with. A run whose
+// output lacks it is under way, or stopped without a word.
+const RunEnded = "the run ended"
+
+// Silence is how long a run that is under way goes without writing a line,
+// at the very most: its longest quiet step is the minute it waits for a
+// release to answer. Output that is older and has no end is a run that
+// stopped.
+const Silence = 10 * time.Minute
 
 // Status is root's answer.
 type Status struct {
@@ -367,7 +388,8 @@ type Status struct {
 	Caddy string `json:"caddy,omitempty"`
 	// Zone is the container's clock, which the schedule is read on.
 	Zone string `json:"zone,omitempty"`
-	// Started is when an update run was last started from here.
+	// Started is when an update run, or a look for an update, was last started
+	// from here.
 	Started time.Time `json:"started,omitzero"`
 }
 
@@ -473,9 +495,15 @@ func (d *Desk) SaveUpdates(updates Updates) error {
 	return d.change(func(r *Request) error { r.Updates = updates; return nil })
 }
 
-// UpdateNow asks for an update run within the minute.
+// UpdateNow asks for an update run at once.
 func (d *Desk) UpdateNow() error {
 	return d.change(func(r *Request) error { r.UpdateNow = r.Serial + 1; return nil })
+}
+
+// CheckNow asks for a look at whether there is anything newer, which
+// changes nothing.
+func (d *Desk) CheckNow() error {
+	return d.change(func(r *Request) error { r.Check = r.Serial + 1; return nil })
 }
 
 // Offer hands a certificate and its key to root, as one file, so that root
@@ -559,6 +587,45 @@ func (d *Desk) Served() (leaf *x509.Certificate, chain []*x509.Certificate) {
 		return nil, nil
 	}
 	return list[0], list[1:]
+}
+
+// Progress is where an update run, or a look for an update, stands.
+type Progress struct {
+	// Output is what the run under way, or the last one, wrote.
+	Output string
+	// Busy is a run that was asked for and has yet to start, or one that is
+	// under way.
+	Busy bool
+}
+
+// Progress reads the run's output and says whether a run is under way.
+func (d *Desk) Progress(now time.Time) Progress {
+	var p Progress
+	request, status := d.Request(), d.Status()
+	// Asked for, and root's run has yet to look.
+	p.Busy = request.UpdateNow > status.Serial || request.Check > status.Serial
+	// Started a moment ago, the run has yet to begin its output.
+	starting := !status.Started.IsZero() && now.Sub(status.Started) < 10*time.Second
+	file, err := os.OpenInRoot(d.answers, OutputFile)
+	if err != nil {
+		p.Busy = p.Busy || starting
+		return p
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	text, _ := io.ReadAll(io.LimitReader(file, MaxFile))
+	if err != nil {
+		return p
+	}
+	p.Output = strings.TrimRight(string(text), "\n")
+	last := p.Output[strings.LastIndexByte(p.Output, '\n')+1:]
+	if info.ModTime().Before(status.Started) {
+		// The output is still the run's before.
+		p.Busy = p.Busy || starting
+	} else if !strings.Contains(last, RunEnded) && now.Sub(info.ModTime()) < Silence {
+		p.Busy = true
+	}
+	return p
 }
 
 // UpdateNotes returns what the last update run left, line by line.

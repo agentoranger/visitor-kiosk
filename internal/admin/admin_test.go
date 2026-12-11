@@ -474,6 +474,7 @@ var adminRoutes = []struct {
 	{"GET", "/admin/updates", "/admin/updates", admin},
 	{"POST", "/admin/updates", "/admin/updates", admin},
 	{"POST", "/admin/updates/run", "/admin/updates/run", admin},
+	{"POST", "/admin/updates/check", "/admin/updates/check", admin},
 	{"GET", "/admin/database", "/admin/database", admin},
 	{"POST", "/admin/database", "/admin/database", admin},
 	{"POST", "/admin/database/run", "/admin/database/run", admin},
@@ -589,7 +590,7 @@ func TestACrossSiteRequestIsRefused(t *testing.T) {
 		"/admin/login":                         {"name": {"admin"}, "password": {"password"}},
 		"/admin/account":                       {"action": {"password"}},
 		"/admin/users":                         {"signin": {"mallory"}, "name": {"Mallory"}, "role": {"administrator"}, "password": {"a password of length"}},
-		"/admin/users/1":                       {"action": {"role"}, "role": {"host"}},
+		"/admin/users/1":                       {"action": {"disable"}},
 		"/admin/sources":                       {"factor": {"on"}},
 		"/admin/visits/" + id(1) + "/checkout": {},
 		"/admin/expected":                      {"site": {"NYC"}, "day": {f.day(0)}, "name": {"Mallory"}, "host": {"Sam Host"}, "purpose": {"Mischief"}},
@@ -800,7 +801,7 @@ func TestPublishingAnNDAText(t *testing.T) {
 	f := setup(t)
 	session := f.signIn()
 	page := f.request("GET", "/admin/nda", session, nil).Body.String()
-	if !strings.Contains(page, "In use: version 1") || !strings.Contains(page, "<p>All of it.</p>") || !strings.Contains(page, f.nda.SHA256) {
+	if !strings.Contains(page, "Current Version: 1") || !strings.Contains(page, "<p>All of it.</p>") || !strings.Contains(page, f.nda.SHA256) {
 		t.Errorf("the page: %s", page)
 	}
 
@@ -825,7 +826,7 @@ func TestPublishingAnNDAText(t *testing.T) {
 		t.Errorf("stored: %+v, %v", current, err)
 	}
 	page = f.request("GET", "/admin/nda", session, nil).Body.String()
-	for _, want := range []string{"In use: version 2", "&lt;i&gt;Second&lt;/i&gt; paragraph.", "first@example.com", "admin@example.com", f.nda.SHA256, current.SHA256} {
+	for _, want := range []string{"Current Version: 2", "&lt;i&gt;Second&lt;/i&gt; paragraph.", "first@example.com", "admin@example.com", f.nda.SHA256, current.SHA256} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q", want)
 		}

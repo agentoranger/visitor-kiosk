@@ -2,7 +2,8 @@
 # The update run. Root's own minute run (`visitor system`) starts it when the
 # schedule on the Updates page says so, with --scheduled, and when an
 # Administrator asks for it there, with --now; provisioning runs it once
-# with --now, and that run is what builds the first release.
+# with --now, and that run is what builds the first release. With --check
+# it only looks: it says what a run would bring, and changes nothing.
 #
 # A release is a folder, /usr/local/lib/visitor/<tag>-<commit>-<go version>,
 # that holds the binary and the four files of deploy/ that the system uses:
@@ -12,6 +13,8 @@
 #
 # Whatever happens, the run leaves its outcome in a file the service reads:
 # notes for a person, and on a line of its own each alert the run raises.
+# Everything it writes as it goes is in a second file there, which the
+# Updates page shows while the run works, and is added to the log at its end.
 set -eu
 umask 022
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -22,6 +25,7 @@ state=/var/lib/visitor-update
 work=/var/lib/visitor-build/work
 settings=/etc/visitor/visitor.env
 certificate=/etc/visitor/tls/cert.pem
+mode=${1:-}
 repo=$state/repo.git
 url=https://github.com/agentoranger/visitor-kiosk.git
 if [ -f /etc/visitor/repository ]; then
@@ -43,9 +47,10 @@ say() {
 
 # A scheduled run starts at a random minute of the half hour, so that the
 # installations of one release do not all reach the mirrors at once.
-if [ "${1:-}" != --now ]; then
-  sleep $(($(od -An -N2 -tu2 /dev/urandom) % 1800))
-fi
+case $mode in
+--now | --check) ;;
+*) sleep $(($(od -An -N2 -tu2 /dev/urandom) % 1800)) ;;
+esac
 
 # One run at a time: a run started by hand never meets a scheduled one.
 # Root's minute run holds the same lock for a moment each minute, and for
@@ -64,6 +69,12 @@ until flock -n 9; do
   sleep 2
 done
 
+# From here on the run writes into a file of its own, which the service
+# reads and the Updates page shows line by line. Its end adds the file to
+# the log.
+: >"$state/log"
+exec >>"$state/log" 2>&1
+
 # The outcome. The run counts as failed until it reaches its last line, so
 # a step that stops it needs no handling of its own.
 failed=1
@@ -78,25 +89,40 @@ note() {
 }
 
 finish() {
-  {
-    date '+%Y-%m-%d %H:%M:%S %z'
-    printf '%s' "$notes"
-    if [ -n "$step" ]; then
-      echo "the run did not get past: $step"
-    fi
-    if [ -n "$failed" ]; then
-      echo update_failed
-    fi
-    if [ -n "$expiring" ]; then
-      echo certificate_expiring
-    fi
-  } >"$state/status.new"
-  chmod 0644 "$state/status.new"
-  mv -f "$state/status.new" "$state/status"
+  if [ -n "$step" ]; then
+    say "the run did not get past: $step"
+  fi
+  # A look leaves the outcome of the last run as it is.
+  if [ "$mode" != --check ]; then
+    {
+      date '+%Y-%m-%d %H:%M:%S %z'
+      printf '%s' "$notes"
+      if [ -n "$step" ]; then
+        echo "the run did not get past: $step"
+      fi
+      if [ -n "$failed" ]; then
+        echo update_failed
+      fi
+      if [ -n "$expiring" ]; then
+        echo certificate_expiring
+      fi
+    } >"$state/status.new"
+    chmod 0644 "$state/status.new"
+    mv -f "$state/status.new" "$state/status"
+  fi
+  # The page takes this line for the end of the run.
   say "the run ended, $([ -n "$failed" ] && echo 'failed' || echo 'well')"
+  cat "$state/log" >>/var/log/visitor-update.log
 }
 trap finish EXIT
 say "the run starts ($*)"
+
+# begin WHAT: names the step the run is at, for whoever watches it and for
+# the outcome, should the run stop there.
+begin() {
+  step=$1
+  say "$1"
+}
 
 # higher A B: true when version tag A is higher than B, or there is no B.
 higher() {
@@ -150,7 +176,7 @@ restart() {
 # The name the health question is asked under: the one the web server is
 # held to, where an Administrator held it to names; else the settings
 # file's, where there is one; else the container's own.
-step='read the settings'
+begin 'read the settings'
 host=
 if [ -f /etc/visitor/web/host ]; then
   host=$(head -n 1 /etc/visitor/web/host | tr -cd 'A-Za-z0-9.-')
@@ -160,34 +186,42 @@ if [ -z "$host" ] && [ -f "$settings" ]; then
 fi
 [ -n "$host" ] || host=localhost
 
-# Root's minute run applies what an Administrator asks for about the web
-# server and starts this run on its schedule. An installation that came
-# from a release before it gets its line in root's crontab here.
-step='see to the minute run'
-if ! crontab -l 2>/dev/null | grep -q '/usr/local/bin/visitor system'; then
-  {
-    crontab -l 2>/dev/null || true
-    echo '*	*	*	*	*	/usr/local/bin/visitor system'
-  } | crontab -
-  note 'added the minute run to root'\''s crontab'
-fi
+if [ "$mode" = --check ]; then
+  # A look says what an upgrade of the packages would bring, and brings
+  # nothing.
+  begin 'look for newer packages'
+  apk update
+  apk upgrade --available --simulate
+else
+  # Root's minute run applies what an Administrator asks for about the web
+  # server and starts this run on its schedule. An installation that came
+  # from a release before it gets its line in root's crontab here.
+  begin 'see to the minute run'
+  if ! crontab -l 2>/dev/null | grep -q '/usr/local/bin/visitor system'; then
+    {
+      crontab -l 2>/dev/null || true
+      echo '*	*	*	*	*	/usr/local/bin/visitor system'
+    } | crontab -
+    note 'added the minute run to root'\''s crontab'
+  fi
 
-# The certificate comes first: its alert has to survive a run that stops.
-step='check the certificate'
-if ! openssl x509 -in "$certificate" -noout -checkend $((30 * 86400)) >/dev/null; then
-  expiring=1
-  note "the certificate ends within 30 days: $(openssl x509 -in "$certificate" -noout -enddate 2>&1)"
-fi
+  # The certificate comes first: its alert has to survive a run that stops.
+  begin 'check the certificate'
+  if ! openssl x509 -in "$certificate" -noout -checkend $((30 * 86400)) >/dev/null; then
+    expiring=1
+    note "the certificate ends within 30 days: $(openssl x509 -in "$certificate" -noout -enddate 2>&1)"
+  fi
 
-step='upgrade the packages'
-caddy_was=$(sha256sum /usr/sbin/caddy)
-apk update --quiet
-apk upgrade --available --quiet
-if [ "$(sha256sum /usr/sbin/caddy)" != "$caddy_was" ]; then
-  # Started again here and now: a run that stops further down would leave
-  # the old program serving, and the next run would see nothing to do.
-  note 'the Caddy package changed'
-  rc-service caddy restart 9>&- || true
+  begin 'upgrade the packages'
+  caddy_was=$(sha256sum /usr/sbin/caddy)
+  apk update
+  apk upgrade --available
+  if [ "$(sha256sum /usr/sbin/caddy)" != "$caddy_was" ]; then
+    # Started again here and now: a run that stops further down would leave
+    # the old program serving, and the next run would see nothing to do.
+    note 'the Caddy package changed'
+    rc-service caddy restart 9>&- || true
+  fi
 fi
 go=$(go env GOVERSION)
 
@@ -196,7 +230,7 @@ go=$(go env GOVERSION)
 # anyone may read is read over HTTPS and needs no key. One that is read
 # over SSH is read with the deploy key and with nothing else of root's,
 # from a host whose key is known. Nothing is ever asked for at a prompt.
-step='fetch the repository'
+begin 'fetch the repository'
 [ -d "$repo" ] || git init --quiet --bare "$repo"
 if [ -f /etc/visitor/deploy_key ]; then
   GIT_SSH_COMMAND="ssh -F none -i /etc/visitor/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
@@ -204,13 +238,20 @@ if [ -f /etc/visitor/deploy_key ]; then
   -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20"
   export GIT_SSH_COMMAND
 fi
-GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C "$repo" fetch --quiet --no-tags "$url" \
-  'refs/heads/main:refs/heads/main' 'refs/tags/v*:refs/tags/v*'
+fetched=0
+said=$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C "$repo" fetch --no-tags "$url" \
+  'refs/heads/main:refs/heads/main' 'refs/tags/v*:refs/tags/v*' 2>&1) || fetched=$?
+# What git says names the address, and an address can hold a password, which
+# a file the service reads is no place for.
+if [ -n "$said" ]; then
+  printf '%s\n' "$said" | sed 's|://[^/@ ]*@|://|g'
+fi
+[ "$fetched" = 0 ]
 
 # The target: the highest release tag on main that is higher than the
 # running release and did not fail here before. A tag that is on no commit
 # of main is not a release, whoever pushed it.
-step='pick the target'
+begin 'pick the target'
 running=
 if [ -L "$releases/current" ]; then
   running=$(basename "$(readlink "$releases/current")")
@@ -244,12 +285,25 @@ if [ -z "$target" ] && [ -z "$running" ]; then
   exit 1
 fi
 
+if [ "$mode" = --check ]; then
+  if [ -z "$target" ]; then
+    say "$running is running, and there is nothing newer"
+  elif [ "$target" = "$running_tag" ]; then
+    say "$target would be built again, with $go"
+  else
+    say "$target is there to build: Update now brings it"
+  fi
+  step=
+  failed=
+  exit 0
+fi
+
 if [ -n "$target" ]; then
   # Built from a clean export and nothing else: no module is downloaded
   # (GOPROXY=off), no other Go is fetched (GOTOOLCHAIN=local), and with cgo
   # off the build runs no code of the modules it compiles. The build user
   # reaches nothing of the service's.
-  step="build $target"
+  begin "build $target"
   commit=$(git -C "$repo" rev-parse --short=12 "$target^{commit}")
   name=$target-$commit-$go
   rm -rf "$work"
@@ -264,11 +318,11 @@ if [ -n "$target" ]; then
   su -s /bin/sh visitor-build -c "cd $work/src && exec env -i HOME=$work/home PATH=/usr/bin:/bin \
     CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=vendor \
     GOCACHE=$work/cache GOPATH=$work/go \
-    go build -trimpath -ldflags '-s -w -X main.version=$target -X main.commit=$commit' \
+    go build -v -trimpath -ldflags '-s -w -X main.version=$target -X main.commit=$commit' \
     -o $work/out/visitor ./cmd/visitor"
   note "built $name in $(($(date +%s) - started)) seconds"
 
-  step="install $name"
+  begin "install $name"
   rm -rf "${releases:?}/$name"
   install -d -m 0755 "$releases/$name"
   install -m 0755 "$work/out/visitor" "$releases/$name/visitor"
@@ -286,7 +340,7 @@ if [ -n "$target" ]; then
     exit 1
   fi
 
-  step="switch to $name"
+  begin "switch to $name"
   switch "$name"
   restart "${running:-$name}" "$name"
   if healthy "$target-$commit"; then
@@ -303,7 +357,7 @@ if [ -n "$target" ]; then
     exit 1
   else
     note "$name did not answer healthy"
-    step="return to $running"
+    begin "return to $running"
     switch "$running"
     restart "$name" "$running"
     rm -rf "${releases:?}/$name"
@@ -319,7 +373,7 @@ if [ -n "$target" ]; then
     exit 1
   fi
 else
-  step='check the service'
+  begin 'check the service'
   if ! healthy "${running%-*}"; then
     note "$running does not answer healthy"
     exit 1

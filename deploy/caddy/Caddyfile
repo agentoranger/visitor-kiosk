@@ -35,7 +35,12 @@ https:// {
 		curves x25519mlkem768 x25519 secp256r1 secp384r1
 	}
 	encode zstd gzip
-	reverse_proxy unix//run/visitor/visitor.sock
+	reverse_proxy unix//run/visitor/visitor.sock {
+		# While the service starts again, for a release or a restore, a request
+		# waits for it here and is answered by the new start: a tablet and a
+		# page that follows an update run ride the restart out.
+		lb_try_duration 15s
+	}
 }
 
 http:// {

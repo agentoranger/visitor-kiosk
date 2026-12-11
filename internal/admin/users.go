@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -47,7 +48,9 @@ type userRow struct {
 	Factor   bool
 	Seen     string
 	Sites    []siteBox
-	Self     bool
+	// SitesLabel is the Host's sites in one line, as the closed list says them.
+	SitesLabel string
+	Self       bool
 }
 
 type usersPage struct {
@@ -74,8 +77,20 @@ func (h *Handler) usersData(r *http.Request, self store.User) (usersPage, error)
 		if row.Local {
 			row.SignIn = u.Subject
 		}
+		var on []string
 		for _, site := range h.settings.Get().Sites {
 			row.Sites = append(row.Sites, siteBox{Code: site.Code, On: slices.Contains(u.Sites, site.Code)})
+			if slices.Contains(u.Sites, site.Code) {
+				on = append(on, site.Code)
+			}
+		}
+		switch {
+		case !row.Host:
+			row.SitesLabel = "All sites"
+		case len(on) == 0:
+			row.SitesLabel = "No site"
+		default:
+			row.SitesLabel = strings.Join(on, ", ")
 		}
 		page.Rows = append(page.Rows, row)
 	}
@@ -122,6 +137,82 @@ func (h *Handler) givenPassword(password string) (stored, problem string, err er
 	return stored, "", err
 }
 
+// changeUsers is the two forms of the users page that are about more than
+// one user: the new account, and the Save of the table.
+func (h *Handler) changeUsers(w http.ResponseWriter, r *http.Request, user store.User) {
+	if r.PostFormValue("action") == "save" {
+		h.saveUsers(w, r, user)
+		return
+	}
+	h.createUser(w, r, user)
+}
+
+// saveUsers takes the table as it was sent: the role of every local account
+// and the sites of every Host, and changes what differs. An account the
+// form does not name is left as it is.
+func (h *Handler) saveUsers(w http.ResponseWriter, r *http.Request, user store.User) {
+	ctx := r.Context()
+	list, err := h.store.Users(ctx)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	// An account that becomes an Administrator does so before another stops
+	// being one, so that the two can trade places in one step.
+	slices.SortStableFunc(list, func(a, b store.User) int {
+		return cmp.Compare(r.PostFormValue("role-"+strconv.FormatInt(a.ID, 10)), r.PostFormValue("role-"+strconv.FormatInt(b.ID, 10)))
+	})
+	var problems, done []string
+	for _, u := range list {
+		id := strconv.FormatInt(u.ID, 10)
+		if role := r.PostFormValue("role-" + id); role != "" && role != u.Role {
+			switch {
+			case u.Source != store.SourceLocal:
+				problems = append(problems, "The role of "+u.Name+" is given where that account signs in, not here.")
+			case roleWords[role] == "":
+				problems = append(problems, "Choose a role for "+u.Name+".")
+			default:
+				err := h.store.SetUserRole(ctx, u.ID, role)
+				if errors.Is(err, store.ErrLastAdministrator) {
+					problems = append(problems, u.Name+" was not changed: that is the last local Administrator, which is the way in when every other sign-in fails.")
+					break
+				}
+				if err != nil {
+					h.fail(w, r, err)
+					return
+				}
+				web.Note(ctx, slog.Int64("changed_user", u.ID), slog.String("role", role))
+				done = append(done, u.Name+" is now "+article(roleWords[role])+".")
+			}
+		}
+		// The form names every Host whose sites it holds: a Host with no site
+		// ticked sends none of them.
+		if r.PostFormValue("host-"+id) == "" {
+			continue
+		}
+		var sites []string
+		for _, site := range h.settings.Get().Sites {
+			if slices.Contains(r.PostForm["site-"+id], site.Code) {
+				sites = append(sites, site.Code)
+			}
+		}
+		had := slices.DeleteFunc(slices.Clone(u.Sites), func(code string) bool { _, ok := h.site(code); return !ok })
+		if slices.Equal(slices.Sorted(slices.Values(sites)), slices.Sorted(slices.Values(had))) {
+			continue
+		}
+		if err := h.store.SetUserSites(ctx, u.ID, sites); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		web.Note(ctx, slog.Int64("changed_user", u.ID), slog.String("sites", strings.Join(sites, " ")))
+		done = append(done, "The sites of "+u.Name+" are saved.")
+	}
+	if len(problems) == 0 && len(done) == 0 {
+		done = []string{"Nothing was changed: the table is as it was."}
+	}
+	h.usersAnswer(w, r, user, strings.Join(problems, " "), strings.Join(done, " "), nil)
+}
+
 // createUser makes a local account.
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, user store.User) {
 	signIn := strings.ToLower(strings.TrimSpace(r.PostFormValue("signin")))
@@ -162,8 +253,8 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, user store.
 	}
 }
 
-// changeUser is every form of a user's row: the sites, the role, a new
-// password, the second factor cleared, disabled and enabled.
+// changeUser is the buttons of a user's row: a new password, the second
+// factor cleared, disabled and enabled.
 func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request, user store.User) {
 	ctx := r.Context()
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -183,26 +274,6 @@ func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request, user store.
 	web.Note(ctx, slog.Int64("changed_user", id), slog.String("change", action))
 	problem, done := "", ""
 	switch action {
-	case "sites":
-		var sites []string
-		for _, code := range r.PostForm["site"] {
-			if _, ok := h.site(code); ok {
-				sites = append(sites, code)
-			}
-		}
-		err = h.store.SetUserSites(ctx, id, sites)
-		done = "The sites of " + target.Name + " are saved."
-	case "role":
-		role := r.PostFormValue("role")
-		switch {
-		case target.Source != store.SourceLocal:
-			problem = "The role of that account is given where it signs in, not here."
-		case roleWords[role] == "":
-			problem = "Choose a role."
-		default:
-			err = h.store.SetUserRole(ctx, id, role)
-			done = target.Name + " is now " + article(roleWords[role]) + "."
-		}
 	case "password":
 		var stored string
 		if target.Source != store.SourceLocal {

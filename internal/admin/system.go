@@ -393,8 +393,13 @@ type updatesPage struct {
 	// Started is when a run was last started from the schedule or this page.
 	Started string
 	// Notes is what the last run left, and Failed whether it failed.
-	Notes   []string
-	Failed  bool
+	Notes  []string
+	Failed bool
+	// Output is what the run under way, or the last one, wrote as it went.
+	// Busy is a run that is under way or about to start: the page then loads
+	// itself again every other second, and offers no second run.
+	Output  string
+	Busy    bool
 	Answer  answer
 	Problem string
 	Done    string
@@ -426,14 +431,23 @@ func (h *Handler) updatesData(updates system.Updates) updatesPage {
 	if !status.Started.IsZero() {
 		page.Started = status.Started.In(zone).Format(timeLayout)
 	}
+	progress := h.system.Progress(h.now())
+	page.Output, page.Busy = progress.Output, progress.Busy
 	page.Failed = slices.Contains(page.Notes, web.UpdateFailed)
 	// The alert codes are the service's to read, not a person's.
 	page.Notes = slices.DeleteFunc(page.Notes, func(line string) bool { return line == web.UpdateFailed || line == web.CertificateExpiring })
 	return page
 }
 
+// updatesPage follows a run that is under way: the browser is told to load
+// the page again in two seconds, which needs no script, and the run's output
+// grows on it line by line.
 func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request, user store.User) {
-	h.render(w, r, http.StatusOK, "updates", "Updates", user, h.updatesData(h.system.Request().Updates))
+	page := h.updatesData(h.system.Request().Updates)
+	if page.Busy {
+		w.Header().Set("Refresh", "2")
+	}
+	h.render(w, r, http.StatusOK, "updates", "Updates", user, page)
 }
 
 func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -466,16 +480,27 @@ func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store
 	h.render(w, r, http.StatusOK, "updates", "Updates", user, page)
 }
 
-func (h *Handler) updateNow(w http.ResponseWriter, r *http.Request, user store.User) {
-	if err := h.system.UpdateNow(); err != nil {
-		h.fail(w, r, err)
-		return
+// updateNow asks for an update run, and checkForUpdates for a look at what
+// one would bring. Root's run starts either within a second or two, and the
+// Updates page then follows it. While one is under way a second is not asked
+// for: it would only start when the first is done.
+func (h *Handler) updateNow(w http.ResponseWriter, r *http.Request, _ store.User) {
+	h.startRun(w, r, h.system.UpdateNow, "update now")
+}
+
+func (h *Handler) checkForUpdates(w http.ResponseWriter, r *http.Request, _ store.User) {
+	h.startRun(w, r, h.system.CheckNow, "check for updates")
+}
+
+func (h *Handler) startRun(w http.ResponseWriter, r *http.Request, ask func() error, what string) {
+	if !h.system.Progress(h.now()).Busy {
+		if err := ask(); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		changed(r, what)
 	}
-	changed(r, "update now")
-	page := h.updatesData(h.system.Request().Updates)
-	page.Done = "An update run starts within a minute. It upgrades the system's packages, then builds and starts the newest release if there is one, " +
-		"which takes a few minutes and restarts the service once. This page shows its outcome when it is done."
-	h.render(w, r, http.StatusAccepted, "updates", "Updates", user, page)
+	http.Redirect(w, r, "/admin/updates", http.StatusSeeOther)
 }
 
 // The Database page.

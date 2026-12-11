@@ -201,11 +201,31 @@ code {
   margin-block-end: 1.2rem;
 }
 
+/* A page fills the window beside the navigation, up to a width past which
+   a table's columns drift apart. Running text keeps to a line a person
+   reads comfortably, however wide its card is. */
 main,
 .cards {
   display: grid;
   gap: 1.1rem;
-  max-inline-size: 76rem;
+  max-inline-size: 112rem;
+}
+
+/* The page's one column is as wide as the page and no wider, whatever a
+   card holds. */
+main {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A form of several cards lays them side by side where there is room, with
+   its Save below them all. */
+form.cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+  align-items: start;
+
+  & > .save {
+    grid-column: 1 / -1;
+  }
 }
 
 /* A page is made of cards. */
@@ -249,7 +269,7 @@ main,
 }
 
 .lead {
-  max-inline-size: 60rem;
+  max-inline-size: 72rem;
   color: var(--muted);
 }
 
@@ -261,7 +281,7 @@ main,
 p.note,
 .card > p,
 .card > ol {
-  max-inline-size: 62rem;
+  max-inline-size: 78rem;
 }
 
 /* What a page has to say before anything else. */
@@ -271,7 +291,7 @@ p.note,
 .problem,
 .ok,
 .statement {
-  max-inline-size: 76rem;
+  max-inline-size: 112rem;
   padding: .75rem 1rem;
   border: 1px solid;
   border-radius: var(--corner-small);
@@ -375,13 +395,21 @@ input[type="file"] {
   padding: .35rem;
 }
 
+/* A choice is its box and its words on a line, and what explains it on the
+   line below, under the words. */
 label.choice {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: .55rem;
+  gap: .15rem .55rem;
   color: var(--ink);
   font-size: 1rem;
   font-weight: 400;
+
+  & > small {
+    flex: 1 1 100%;
+    margin-inline-start: 1.7rem;
+  }
 }
 
 fieldset {
@@ -401,7 +429,7 @@ legend {
 .stack {
   display: grid;
   gap: .9rem;
-  max-inline-size: 27rem;
+  max-inline-size: 30rem;
 
   & > button,
   & > .button {
@@ -409,17 +437,28 @@ legend {
   }
 }
 
+/* A wide form takes its card's width: its fieldsets and grids fill it, and a
+   single field keeps to a width that suits what is typed into it. */
 .stack.wide {
-  max-inline-size: 46rem;
-}
-
-.card.stack {
   max-inline-size: none;
 
-  & > label:not(.choice),
+  & > label:not(.choice, .full),
   & > p {
     max-inline-size: 46rem;
   }
+
+  & > label:not(.choice, .full):has(> select) {
+    max-inline-size: 22rem;
+  }
+
+  & fieldset > label:not(.choice, .full) {
+    max-inline-size: 22rem;
+  }
+}
+
+/* A choice of a few short words, the days of a week, takes narrower columns. */
+.fields.short {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
 }
 
 .fields {
@@ -471,6 +510,24 @@ button,
   }
 }
 
+/* What cannot be used here and now stays in its place, so that every row of
+   a table has the same controls, and says so by its look. */
+button:disabled,
+input:disabled,
+select:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+
+  &:hover {
+    border-color: var(--line);
+  }
+}
+
+input:disabled:hover,
+select:disabled:hover {
+  border-color: transparent;
+}
+
 /* The one thing a card is for. Its icon is drawn in the button's own
    colour, since the accent is what it lies on. */
 .primary {
@@ -516,6 +573,14 @@ button.danger {
   inset-block-end: 0;
   padding-block: .8rem;
   background: var(--page);
+}
+
+/* Inside a card the Save is a line of the form like any other. */
+.card .save {
+  position: static;
+  max-inline-size: none;
+  padding-block: 0;
+  background: none;
 }
 
 /* Tables and lists of facts. */
@@ -581,6 +646,110 @@ td select,
 td button {
   min-block-size: 2.2rem;
   padding-block: .3rem;
+}
+
+td small {
+  display: block;
+  color: var(--muted);
+}
+
+/* A table whose rows all hold the same controls, each on one line. */
+.even td {
+  white-space: nowrap;
+
+  & form {
+    flex-wrap: nowrap;
+  }
+
+  & select {
+    inline-size: auto;
+    min-inline-size: 9.5rem;
+  }
+
+  & .state {
+    min-inline-size: 1.8rem;
+  }
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 .5rem;
+  border-radius: 1rem;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  font-size: .75rem;
+  font-weight: 650;
+
+  &.off {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+}
+
+/* Several of a list, chosen in a list that opens: a button that looks like a
+   field, and the list it opens, which the browser lays over the page beside
+   the button and closes at a click anywhere else. The button's words are the
+   server's, so a list that was changed and is not yet saved says so. */
+td:has(> .pick) {
+  anchor-scope: --pick;
+}
+
+.pick {
+  anchor-name: --pick;
+  justify-content: space-between;
+  min-inline-size: 9.5rem;
+  border-color: transparent;
+  background: var(--field);
+  font-weight: 400;
+
+  &::after {
+    margin-block-start: .3em;
+    border: .32em solid transparent;
+    border-block-start-color: currentColor;
+    content: "";
+    opacity: .6;
+  }
+
+  &:hover {
+    border-color: var(--line);
+  }
+
+  &:has(+ .menu input:checked:not([checked]), + .menu input[checked]:not(:checked)) {
+    border-color: var(--accent);
+
+    & span::after {
+      color: var(--accent-strong);
+      font-weight: 600;
+      content: " (changed)";
+    }
+  }
+}
+
+select:has(option:checked:not([selected])) {
+  border-color: var(--accent);
+}
+
+.menu {
+  position: absolute;
+  position-anchor: --pick;
+  inset: auto;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block;
+  min-inline-size: 11rem;
+  max-block-size: 18rem;
+  margin: .25rem 0;
+  padding: .7rem .9rem;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--corner-small);
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+
+  &:popover-open {
+    display: grid;
+    gap: .55rem;
+  }
 }
 
 dl {
@@ -658,14 +827,43 @@ dd {
 
 /* The pages' own pieces. */
 
+/* The NDA text as the tablet shows it: the same box, and the same lines, so
+   that what an Administrator reads here is what a guest reads there. */
 .nda {
-  display: grid;
-  gap: .8rem;
   max-block-size: 28rem;
-  padding: 1rem 1.2rem;
+  padding: 1rem 1.25rem;
+  overflow-y: auto;
+  border: 2px solid var(--line);
+  border-radius: var(--corner-small);
+  background: var(--surface);
+
+  & p {
+    white-space: pre-line;
+  }
+
+  & p + p {
+    margin-block-start: .75em;
+  }
+}
+
+/* What a run wrote as it went, as a terminal would show it, with its newest
+   line in view: a column laid out from its end keeps its scroll there. */
+.output {
+  display: flex;
+  flex-direction: column-reverse;
+  max-block-size: 26rem;
+  padding: .9rem 1.1rem;
   overflow-y: auto;
   border-radius: var(--corner-small);
-  background: var(--field);
+  color: var(--surface);
+  background: var(--ink);
+
+  & pre {
+    margin: 0;
+    font: .87rem/1.55 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 
 .code {

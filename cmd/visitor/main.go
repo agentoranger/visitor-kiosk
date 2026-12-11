@@ -52,22 +52,21 @@ func main() {
 		fmt.Println(build)
 		return
 	}
-	// Root's own run, which cron starts each minute: it applies what an
-	// Administrator asked for about the web server and the update run, and
-	// is the only part of this binary that ever runs as root.
+	// Root's own run, which cron starts each minute and which then watches
+	// that minute through: it applies what an Administrator asked for about
+	// the web server and the update run, within a second or two, and is the
+	// only part of this binary that ever runs as root.
 	if len(os.Args) > 1 && os.Args[1] == "system" {
 		// Cron gives its jobs a short path, and the web server and the service
 		// manager are not on it.
 		os.Setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		// The time is this run's own as well as its programs': a run that hangs
 		// would keep the update run's lock, and nothing would ever update again.
 		time.AfterFunc(5*time.Minute, func() {
 			fmt.Fprintln(os.Stderr, "visitor system: gave up after five minutes")
 			os.Exit(1)
 		})
-		err := apply.Run(ctx, apply.Production, apply.System, time.Now())
-		cancel()
+		err := apply.Watch(context.Background(), apply.Production, apply.System, 57*time.Second, time.Second, 4*time.Minute)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "visitor system:", err)
 			os.Exit(1)

@@ -587,7 +587,7 @@ func TestTheUsersPage(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, "The account jo.host is made") || !strings.Contains(body, "Jo &lt;b&gt;Host&lt;/b&gt;") || strings.Contains(body, "<b>Host") {
 		t.Fatalf("the new account: %d %s", code, body)
 	}
-	for _, want := range []string{"password not yet chosen", "Entra ID", "pat@example.com", "Local account", "(jo.host)", `<span class="note">you</span>`} {
+	for _, want := range []string{"Temporary password", "Entra ID", "pat@example.com", "Local account", "<small>jo.host</small>", `<span class="tag">You</span>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
@@ -606,7 +606,16 @@ func TestTheUsersPage(t *testing.T) {
 		w := f.request("POST", fmt.Sprintf("/admin/users/%d", id), session, form)
 		return w.Code, w.Body.String()
 	}
-	if code, body := change(jo.ID, url.Values{"action": {"sites"}, "site": {"STL", "XYZ"}}); code != http.StatusOK || !strings.Contains(body, "The sites of Jo") {
+	// The table's Save: the roles and the sites of every row it names, in one
+	// step, and nothing for a row that is as it was.
+	save := func(form url.Values) (int, string) {
+		t.Helper()
+		form.Set("action", "save")
+		w := f.request("POST", "/admin/users", session, form)
+		return w.Code, w.Body.String()
+	}
+	of := func(field string, id int64) string { return fmt.Sprintf("%s-%d", field, id) }
+	if code, body := save(url.Values{of("host", jo.ID): {"1"}, of("site", jo.ID): {"STL", "XYZ"}}); code != http.StatusOK || !strings.Contains(body, "The sites of Jo") {
 		t.Errorf("sites: %d %s", code, body)
 	}
 	if jo, _ = f.store.User(ctx, jo.ID); !slices.Equal(jo.Sites, []string{"STL"}) {
@@ -644,16 +653,19 @@ func TestTheUsersPage(t *testing.T) {
 	}
 
 	// Role, disabled and enabled.
-	if code, _ := change(jo.ID, url.Values{"action": {"role"}, "role": {"administrator"}}); code != http.StatusOK {
+	if code, body := save(url.Values{of("role", jo.ID): {"host"}, of("role", boss.ID): {"administrator"}}); code != http.StatusOK || !strings.Contains(body, "Nothing was changed") {
+		t.Errorf("a table that is as it was: %d %s", code, body)
+	}
+	if code, _ := save(url.Values{of("role", jo.ID): {"administrator"}}); code != http.StatusOK {
 		t.Errorf("a promotion: %d", code)
 	}
 	if list := f.alerts.List(); !slices.Equal(list, []string{web.DefaultPassword}) {
 		t.Errorf("an Administrator with a given password raises the alert: %v", list)
 	}
-	if code, _ := change(jo.ID, url.Values{"action": {"role"}, "role": {"host"}}); code != http.StatusOK || len(f.alerts.List()) != 0 {
+	if code, _ := save(url.Values{of("role", jo.ID): {"host"}}); code != http.StatusOK || len(f.alerts.List()) != 0 {
 		t.Errorf("a demotion: %d, alerts %v", code, f.alerts.List())
 	}
-	if code, body := change(jo.ID, url.Values{"action": {"disable"}}); code != http.StatusOK || !strings.Contains(body, "<strong>Disabled</strong>") {
+	if code, body := change(jo.ID, url.Values{"action": {"disable"}}); code != http.StatusOK || !strings.Contains(body, `<span class="tag off">Disabled</span>`) {
 		t.Errorf("disable: %d", code)
 	}
 	if w := f.post("jo.host", "a second password", ""); w.Code != http.StatusUnauthorized {
@@ -669,13 +681,20 @@ func TestTheUsersPage(t *testing.T) {
 		form url.Values
 	}{
 		"That is your own account":             {boss.ID, url.Values{"action": {"disable"}}},
-		"that is the last local Administrator": {boss.ID, url.Values{"action": {"role"}, "role": {"host"}}},
-		"The role of that account is given":    {entra.ID, url.Values{"action": {"role"}, "role": {"host"}}},
 		"The password of that account is kept": {entra.ID, url.Values{"action": {"password"}, "password": {"a third password"}}},
-		"Choose a role":                        {jo.ID, url.Values{"action": {"role"}, "role": {"owner"}}},
+		"That cannot be done.":                 {jo.ID, url.Values{"action": {"role"}, "role": {"administrator"}}},
 		"That cannot be done":                  {jo.ID, url.Values{"action": {"delete"}}},
 	} {
 		if code, body := change(try.id, try.form); code != http.StatusBadRequest || !strings.Contains(body, want) {
+			t.Errorf("%q: %d %s", want, code, body)
+		}
+	}
+	for want, form := range map[string]url.Values{
+		"that is the last local Administrator": {of("role", boss.ID): {"host"}},
+		"is given where that account signs in": {of("role", entra.ID): {"host"}},
+		"Choose a role for":                    {of("role", jo.ID): {"owner"}},
+	} {
+		if code, body := save(form); code != http.StatusBadRequest || !strings.Contains(body, want) {
 			t.Errorf("%q: %d %s", want, code, body)
 		}
 	}

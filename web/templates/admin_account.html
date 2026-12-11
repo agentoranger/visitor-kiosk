@@ -6,7 +6,7 @@
 <div class="columns">
 {{if .Local}}
 <section class="card">
-<h2>Password</h2>
+<h2>Change Password</h2>
 <form method="post" action="/admin/account" class="stack">
   <input type="hidden" name="action" value="password">
   <input type="hidden" name="username" value="{{.Subject}}" autocomplete="username">
@@ -20,7 +20,7 @@
 
 <section class="card">
 {{if .Password}}
-<h2>Second factor</h2>
+<h2>Two-Factor Authentication</h2>
 {{if .Factor}}
 <p>The second factor is on: the sign-in asks for a code from your authenticator app.</p>
 <form method="post" action="/admin/account" class="stack">
@@ -48,7 +48,7 @@
 <p class="note">The second factor is set up once the password is your own.</p>
 {{end}}
 {{else}}
-<h2>Sign-in</h2>
+<h2>Single Sign-On</h2>
 <p>You sign in through Microsoft. Your password and second factor are kept there.</p>
 {{end}}
 </section>

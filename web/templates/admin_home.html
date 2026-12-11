@@ -1,7 +1,7 @@
 {{define "content"}}
 {{if .Steps}}
 <section class="card">
-<h2>Getting set up</h2>
+<h2>Setup Checklist</h2>
 <p class="note">{{.StepsDone}} of {{len .Steps}} done. This list goes away once every step is.</p>
 <ol class="steps">
   {{range .Steps}}<li{{if .Done}} class="done"{{end}}>{{if .Done}}{{icon "complete"}}{{else}}{{icon "wait"}}{{end}}<span>{{.Text}}</span>{{if not .Done}} <a href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
@@ -22,18 +22,18 @@
 
 <div class="columns">
 <section class="card">
-<h2>Latest visits</h2>
+<h2>Recent Visits</h2>
 {{if .Recent}}
 <div class="scroll">
 <table>
   <thead>
-    <tr><th>Checked in</th><th>Name</th><th>Visiting</th><th>State</th></tr>
+    <tr><th>Name</th><th>Host</th><th>Check in</th><th>State</th></tr>
   </thead>
   <tbody>
     {{range .Recent}}
     <tr>
-      <td><a href="/admin/visits/{{.ID}}">{{.When}}</a></td>
-      {{if .Purged}}<td colspan="2" class="note">Details purged</td>{{else}}<td>{{.Name}}</td><td>{{.Host}}</td>{{end}}
+      {{if .Purged}}<td><a href="/admin/visits/{{.ID}}">Details purged</a></td><td></td>{{else}}<td><a href="/admin/visits/{{.ID}}">{{.Name}}</a></td><td>{{.Host}}</td>{{end}}
+      <td>{{.When}}</td>
       <td>{{.State}}</td>
     </tr>
     {{end}}
@@ -47,7 +47,7 @@
 </section>
 
 <section class="card">
-<h2>Today by site</h2>
+<h2>Today by Site</h2>
 <div class="scroll">
 <table>
   <thead>

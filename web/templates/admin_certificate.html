@@ -6,7 +6,7 @@
 {{template "answer" .Answer}}
 
 <section class="card">
-<h2>The certificate in use</h2>
+<h2>Current Certificate</h2>
 {{with .Served}}
 <dl>
   <dt>Issued to</dt><dd>{{.Subject}}</dd>
@@ -25,7 +25,7 @@
 </section>
 
 <section class="card">
-<h2>Upload a certificate</h2>
+<h2>Upload Certificate</h2>
 <p class="note">Choose every file you were given, in one go and in any order: the certificate, its key, and the chain if it came apart. PEM, DER and PKCS #12 (PFX) are read, with whatever line endings and bag attributes the tool that wrote them left. The certificate is checked against its key, its dates and its names before anything changes, and the web server's key is never shown again by any page.</p>
 <form method="post" action="/admin/certificate" enctype="multipart/form-data" class="stack wide">
   <label>Files <input type="file" name="file" multiple required accept=".pem,.crt,.cer,.key,.pfx,.p12,.der,.p7b,.txt"></label>
@@ -36,7 +36,7 @@
 
 <div class="columns">
 <section class="card">
-<h2>Request one from an authority</h2>
+<h2>Certificate Signing Request</h2>
 {{if .Pending}}
 <p class="note">A request is waiting. Give this text to your certificate authority, then upload what it sends back above: no key file is needed, since the key was made here and never left.</p>
 <textarea rows="10" readonly spellcheck="false" aria-label="The signing request">{{.Pending}}</textarea>
@@ -61,7 +61,7 @@
 </section>
 
 <section class="card">
-<h2>Make a self-signed one</h2>
+<h2>Self-Signed Certificate</h2>
 <p class="note">A certificate that vouches for itself, good for two years: enough to encrypt, and right for a first day or a closed network. Every browser warns until it is told to trust it.</p>
 <form method="post" action="/admin/certificate/self" class="stack wide">
   <label>Names and addresses it is for, one to a line

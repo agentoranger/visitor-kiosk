@@ -190,7 +190,7 @@ func TestTheServicesSide(t *testing.T) {
 	if _, err := ReadRequest(text); err != nil {
 		t.Errorf("the file read back: %v\n%s", err, text)
 	}
-	for _, bad := range []string{`{"serial":1,"web":{"groups":["x25519"],"extra":true}}`, `{"serial":1,"shell":"rm"}`, `{"serial":-1}`, `{"serial":1,"update_now":2,"web":{"groups":["x25519"]}}`, `nothing`, `{"serial":1}{"serial":2}`, `{"serial":1}}`} {
+	for _, bad := range []string{`{"serial":1,"web":{"groups":["x25519"],"extra":true}}`, `{"serial":1,"shell":"rm"}`, `{"serial":-1}`, `{"serial":1,"update_now":2,"web":{"groups":["x25519"]}}`, `{"serial":1,"check":2,"web":{"groups":["x25519"]}}`, `nothing`, `{"serial":1}{"serial":2}`, `{"serial":1}}`} {
 		if _, err := ReadRequest([]byte(bad)); err == nil {
 			t.Errorf("read as a request: %s", bad)
 		}
@@ -262,5 +262,90 @@ func TestTheServicesSide(t *testing.T) {
 	}
 	if notes := desk.UpdateNotes(); len(notes) != 3 || notes[2] != "v0.4.0 is running" {
 		t.Errorf("the update's notes: %q", notes)
+	}
+}
+
+// Where a run stands is read from what root's run answered and from what the
+// update run wrote: asked for, just started, under way, ended, or gone silent
+// without an end.
+func TestWhereARunStands(t *testing.T) {
+	folder := t.TempDir()
+	answers := filepath.Join(folder, "answers")
+	if err := os.Mkdir(answers, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	desk, err := Open(root, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if p := desk.Progress(now); p.Busy || p.Output != "" {
+		t.Errorf("before anything: %+v", p)
+	}
+
+	// Asked for, until root's run has looked.
+	if err := desk.CheckNow(); err != nil {
+		t.Fatal(err)
+	}
+	if request := desk.Request(); request.Check != 1 || request.UpdateNow != 0 || !desk.Progress(now).Busy {
+		t.Errorf("a look asked for: %+v", request)
+	}
+	answer := func(started time.Time) {
+		t.Helper()
+		text := `{"serial":1,"at":"2026-12-10T12:00:00Z","started":"` + started.Format(time.RFC3339) + `"}`
+		if err := os.WriteFile(filepath.Join(answers, StatusFile), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Started a moment ago, the run has yet to write its first line.
+	answer(now.Add(-3 * time.Second))
+	if !desk.Progress(now).Busy {
+		t.Error("a run that was just started is not under way")
+	}
+	answer(now.Add(-time.Minute))
+	if desk.Progress(now).Busy {
+		t.Error("a run that was started a minute ago and wrote nothing is under way")
+	}
+
+	output := func(text string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(answers, OutputFile)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output("12:00:01 fetch the repository\n", time.Second)
+	if p := desk.Progress(now); !p.Busy || p.Output != "12:00:01 fetch the repository" {
+		t.Errorf("under way: %+v", p)
+	}
+	output("12:00:01 fetch the repository\n12:00:09 "+RunEnded+", well\n", time.Second)
+	if p := desk.Progress(now); p.Busy || !strings.Contains(p.Output, "fetch the repository") {
+		t.Errorf("ended: %+v", p)
+	}
+	output("12:00:01 fetch the repository\n", Silence+time.Second)
+	if p := desk.Progress(now); p.Busy || p.Output == "" {
+		t.Errorf("silent without an end: %+v", p)
+	}
+}
+
+// The update run writes where the service reads, and ends its output with
+// the words the service takes for its end.
+func TestTheUpdateRunWritesWhatTheServiceReads(t *testing.T) {
+	script, err := os.ReadFile("../../deploy/update/visitor-update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`exec >>"$state/` + OutputFile + `"`, `say "` + RunEnded + `, `, `>"$state/` + UpdateFile + `.new"`} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("deploy/update/visitor-update lacks %s", want)
+		}
 	}
 }

@@ -4,7 +4,7 @@
 
 <div class="columns">
 <section class="card">
-<h2>The file</h2>
+<h2>Database</h2>
 <dl>
   <dt>SQLite</dt><dd>{{.Facts.SQLite}}</dd>
   <dt>File</dt><dd><code>{{.Facts.File}}</code></dd>
@@ -16,20 +16,20 @@
 </section>
 
 <section class="card">
-<h2>Upkeep</h2>
+<h2>Maintenance</h2>
 <p class="note">None of this is needed day to day: the service checkpoints as it goes and at every stop. None of it changes what the record holds.</p>
 <form method="post" action="/admin/database/run" class="filters">
-  <button name="action" value="check">{{icon "verified"}}<span>Check the file</span></button>
+  <button name="action" value="check">{{icon "verified"}}<span>Integrity Check</span></button>
   <button name="action" value="checkpoint">{{icon "storage"}}<span>Checkpoint</span></button>
   <button name="action" value="optimize">{{icon "analytics"}}<span>Optimize</span></button>
   <button name="action" value="compact">{{icon "storage"}}<span>Compact</span></button>
 </form>
-<p class="note">Check the file has SQLite read every page and index for damage; <a href="/admin/verify">Verify</a> checks the record's own chain. Compact rebuilds the file without its free pages and holds every write while it does, which is a moment at this size.</p>
+<p class="note">Integrity Check has SQLite read every page and index for damage; <a href="/admin/verify">Verify</a> checks the record's own chain. Compact rebuilds the file without its free pages and holds every write while it does, which is a moment at this size.</p>
 </section>
 </div>
 
 <section class="card">
-<h2>Tuning</h2>
+<h2>Performance Tuning</h2>
 <p class="note">Four settings that trade speed against memory and, in one case, against how sure a write is. The defaults suit a lobby, and nothing here needs changing. A change takes effect at the service's next start.</p>
 <form method="post" action="/admin/database" class="stack wide">
   <fieldset>
@@ -58,7 +58,7 @@
 
 <div class="columns">
 <section class="card">
-<h2>In effect now</h2>
+<h2>Effective Configuration</h2>
 <dl>
   <dt>Journal</dt><dd>{{.Facts.Journal}}</dd>
   <dt>Synchronous</dt><dd>{{.Facts.Synchronous}}</dd>
@@ -70,7 +70,7 @@
 </section>
 
 <section class="card">
-<h2>Not a choice</h2>
+<h2>Fixed Configuration</h2>
 <dl>
   <dt>Write-ahead log</dt><dd>{{if eq .Facts.Journal "WAL"}}On{{else}}{{.Facts.Journal}}{{end}}. Reads never wait for a write, and a snapshot is taken while the lobby works.</dd>
   <dt>Secure delete</dt><dd>{{if .Facts.SecureDelete}}On{{else}}Off{{end}}. A purged visitor's details are overwritten in the file, not only unlinked. The retention promise depends on it.</dd>
@@ -81,7 +81,7 @@
 </div>
 
 <details class="card">
-<summary>What this SQLite was built with</summary>
+<summary>Compile Options</summary>
 <p><code>{{range $i, $option := .Facts.Options}}{{if $i}} {{end}}{{$option}}{{end}}</code></p>
 </details>
 {{end}}

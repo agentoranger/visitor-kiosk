@@ -251,7 +251,7 @@ func TestTheHomePage(t *testing.T) {
 	for _, want := range []string{"<strong>1</strong><span>on site now</span>", "<strong>1</strong><span>checked in today</span>", "<strong>0</strong><span>still expected today</span>",
 		"Jane Doe", "Thursday, December 10", "<td>NYC</td><td>1</td><td>1</td><td>0</td>", "<td>STL</td><td>0</td><td>0</td><td>0</td>",
 		// An Administrator is shown the way to a working lobby, and what of it is done.
-		"Getting set up", "4 of 6 done.", `<a href="/admin/settings">Settings</a>`, `<a href="/admin/" aria-current="page">`} {
+		"Setup Checklist", "4 of 6 done.", `<a href="/admin/settings">Settings</a>`, `<a href="/admin/" aria-current="page">`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the Administrator's home page lacks %s", want)
 		}
@@ -259,7 +259,7 @@ func TestTheHomePage(t *testing.T) {
 
 	// A Host sees its own sites and no list of an Administrator's work.
 	here := f.request("GET", "/admin/", f.as("here"), nil).Body.String()
-	if !strings.Contains(here, "Jane Doe") || !strings.Contains(here, "<span>on site now</span>") || strings.Contains(here, "STL") || strings.Contains(here, "Getting set up") {
+	if !strings.Contains(here, "Jane Doe") || !strings.Contains(here, "<span>on site now</span>") || strings.Contains(here, "STL") || strings.Contains(here, "Setup Checklist") {
 		t.Error("the home page of the Host of the site")
 	}
 	there := f.request("GET", "/admin/", f.as("there"), nil).Body.String()

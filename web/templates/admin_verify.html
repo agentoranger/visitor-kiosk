@@ -15,7 +15,7 @@
 {{end}}
 
 <section class="card">
-<h2>The head of the chain</h2>
+<h2>Chain Head</h2>
 <dl>
   <dt>Event</dt><dd><code>{{.Head.Seq}}</code></dd>
   <dt>Hash</dt><dd><code>{{.Head.Hash}}</code></dd>
@@ -24,7 +24,7 @@
 </section>
 
 <section class="card">
-<h2>Verify</h2>
+<h2>Verify Integrity</h2>
 <form method="post" action="/admin/verify">
   <p class="note">Verify checks every link of the chain, every visitor's details against their check-in, and that details are missing only where a purge says so. To compare with a head recorded earlier, enter it; otherwise leave both empty.</p>
   <div class="filters">

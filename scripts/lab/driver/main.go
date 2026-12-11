@@ -636,8 +636,8 @@ func first(admin, tablet *browser, kiosk, target string) {
 	// A Host of the directory sees the visits of their sites and no other's,
 	// and none of an Administrator's pages.
 	p = admin.get("/admin/users")
-	hostUser := "/admin/users/" + find(p.body, regexp.QuoteMeta(adHostIs)+`[\s\S]*?action="/admin/users/(\d+)"`, "the directory's Host among the users")[1]
-	p = admin.post(hostUser, url.Values{"action": {"sites"}, "site": {"ANNEX"}})
+	hostUser := find(p.body, regexp.QuoteMeta(adHostIs)+`[\s\S]*?action="/admin/users/(\d+)"`, "the directory's Host among the users")[1]
+	p = admin.post("/admin/users", url.Values{"action": {"save"}, "host-" + hostUser: {"1"}, "site-" + hostUser: {"ANNEX"}})
 	want(p.StatusCode == http.StatusOK, "giving the Host a site answers %d: %s", p.StatusCode, p.body)
 	host := newBrowser(kiosk, false)
 	p = host.post("/admin/login", url.Values{"name": {adHost}, "password": {"not the password"}})
@@ -656,7 +656,7 @@ func first(admin, tablet *browser, kiosk, target string) {
 		p = host.get(path)
 		want(p.StatusCode == http.StatusForbidden, "a Host gets %d from %s", p.StatusCode, path)
 	}
-	p = admin.post(hostUser, url.Values{"action": {"sites"}, "site": {"LAB", "ANNEX"}})
+	p = admin.post("/admin/users", url.Values{"action": {"save"}, "host-" + hostUser: {"1"}, "site-" + hostUser: {"LAB", "ANNEX"}})
 	want(p.StatusCode == http.StatusOK, "giving the Host this site answers %d", p.StatusCode)
 	p = host.get("/admin/visits?q=Lovelace")
 	want(strings.Contains(p.body, guest), "a Host of this site does not find the visit:\n%s", p.body)
@@ -957,16 +957,40 @@ func webServer(admin *browser, kiosk string) {
 	say("the web server took a certificate as a PFX with a password, and one as PEM with bag attributes")
 }
 
-// updates is an Administrator at the Updates page: the schedule off, and a
-// run asked for by hand, which brings the release named.
+// updates is an Administrator at the Updates page: the schedule off, a look
+// at what a run would bring, and a run asked for by hand, which brings the
+// release named. The page follows both and shows what each wrote.
 func updates(admin *browser, version string) {
 	admin.signIn()
 	p := admin.get("/admin/updates")
 	want(strings.Contains(p.body, `name="automatic" checked`), "a new installation does not update automatically:\n%s", p.body)
 	p = admin.post("/admin/updates", url.Values{"hour": {"2"}, "day": {"mon"}})
 	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Nothing is updated"), "turning the schedule off answers %d", p.StatusCode)
+	// A look names the release that waits, and builds nothing.
+	p = admin.post("/admin/updates/check", url.Values{})
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "A run is under way"), "asking for a look answers %d: %s", p.StatusCode, p.body)
+	looked := time.Now().Add(2 * time.Minute)
+	for {
+		p = admin.get("/admin/updates")
+		if strings.Contains(p.body, version+" is there to build") && !strings.Contains(p.body, "A run is under way") {
+			break
+		}
+		want(time.Now().Before(looked), "the Updates page does not show what the look found:\n%s", p.body)
+		time.Sleep(time.Second)
+	}
+	asked := time.Now()
 	p = admin.post("/admin/updates/run", url.Values{})
-	want(p.StatusCode == http.StatusAccepted, "asking for an update answers %d: %s", p.StatusCode, p.body)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "A run is under way"), "asking for an update answers %d: %s", p.StatusCode, p.body)
+	// Root's run takes it within seconds, not at the next minute, and the page
+	// shows the run's own lines while it works.
+	for {
+		p = admin.get("/admin/updates")
+		if strings.Contains(p.body, "upgrade the packages") {
+			break
+		}
+		want(time.Since(asked) < 20*time.Second, "the update run did not start within seconds:\n%s", p.body)
+		time.Sleep(time.Second)
+	}
 	h := admin.until(10*time.Minute, "as "+version, func(h health) bool { return strings.HasPrefix(h.Version, version+"-") })
 	// The run writes its notes after the release answers.
 	deadline := time.Now().Add(2 * time.Minute)

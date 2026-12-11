@@ -4,7 +4,7 @@
 <p class="lead">A site is one building with a lobby. Its code is what the record, a tablet and a Host's access name it by, and its time zone decides when its day begins and ends.</p>
 
 <section class="card">
-<h2>Add a site</h2>
+<h2>Add Site</h2>
 <form method="post" action="/admin/sites" class="fields">
   <label>Code, 2 to 8 letters or digits <input name="code" value="{{.Code}}" required minlength="2" maxlength="8" pattern="[A-Za-z0-9]{2,8}" placeholder="HQ" autocapitalize="characters" spellcheck="false" autocomplete="off"></label>
   <label>Name <input name="name" value="{{.Name}}" maxlength="60" placeholder="Head office" autocomplete="off"></label>

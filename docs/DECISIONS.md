@@ -76,6 +76,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **The sources' two secrets are files, not rows,** like the backup credentials: no snapshot carries the password of the place it is copied to, and a restore or a reset leaves them alone.
 - **The log of staff actions is the request log.** It names the route's pattern and never the URL, since a search can hold a visitor's name.
 - **The session cookie is `SameSite=Lax`.** A Strict cookie does not survive the redirect back from Microsoft's sign-in.
+- **One Save for the users table.** Roles and sites are a table's worth of small choices, and a button per cell made an afternoon of clicks out of one change of duty. The table is one form with one Save; a promotion is applied before a demotion, so that trading the last local Administrator in one save works. What acts on one account and cannot wait for the rest stays a button on its row: a password, the second factor, disable and enable. A row keeps every button, disabled where it does not apply, so that rows line up.
 
 ### Settings and the look
 
@@ -87,10 +88,12 @@ Never to be done: the database in a Git repository. History would keep every pur
 
 ### The container and root's run
 
-- **The service asks, and root decides.** The service cannot write the web server's configuration, the certificate or the schedule. It writes choices into one folder, and root's run, this binary as `visitor system` each minute, checks every one again. A shell script with `case` patterns and `openssl` was the alternative: the same checks in Go are the ones the page ran, and are covered by the unit tests.
+- **The service asks, and root decides.** The service cannot write the web server's configuration, the certificate or the schedule. It writes choices into one folder, and root's run, this binary as `visitor system`, checks every one again. A shell script with `case` patterns and `openssl` was the alternative: the same checks in Go are the ones the page ran, and are covered by the unit tests.
 - **No free text reaches the web server.** "An Administrator can change anything" and "safely" pull apart exactly at a box that takes configuration text, so there is none. Caddy's admin endpoint stays off for the same reason.
 - **Root reads what the service hands over as PEM alone, without waiting, and gives up after five minutes.** A PKCS #12 file names its own count of rounds, and a pipe never ends: either would let a taken-over service hold the update lock for good.
 - **A change that fails is put back.** Caddy validates it as its own user, is started again, and has to answer the service's health through it.
+- **Root's run watches its minute.** Cron cannot start anything more often than each minute, and an Administrator who presses Update now should not wait for one. The run that cron starts stays for 57 seconds, looks at the service's folder each second, and runs again when the request or an offered certificate changed. A daemon of root's own was the alternative: this keeps cron as the only thing that starts root's code, and a run that dies is replaced within the minute. A lock keeps it to one watcher.
+- **Caddy holds a request through a restart of the service.** `lb_try_duration 15s` on the one upstream: a release restarts the service, and without it every request of those seconds is a 502, the Updates page's own among them. It is no retry of a request that reached the service.
 - **Every name is answered until an Administrator says otherwise,** and a restriction is taken only from a browser that came in under one of the names.
 - **The service is started through `su`, with a root logger at the other end of a pipe.** `supervise-daemon` opens a service's log after it has changed user, and the service must not be able to alter its log.
 - **The supervisor never gives up,** and a restore or a reset ends the service with exit code 0 on purpose: the supervisor starts it again with the new database.
@@ -109,6 +112,8 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **`scripts/release.sh` is the only way a tag is made.** The tag means "this commit passed", which is what a signature would stand in for. There is no Git hook: the workstation has no Go.
 - **2 cores and 1 GB.** The build compiles the SQLite module and peaks near 850 MB, most of it file cache. The service itself holds about 20 MB.
 - **The code for an installation from before the minute run stays for now.** Only pre-release kiosks ever needed it; it goes in a later release.
+- **The update run's output is the service's to read.** The run writes to a file in its own folder, which root owns and the service reads, and the Updates page shows it with a `Refresh` header while a run goes: no script, no socket, no stream. The fetch's output passes a filter that takes a credential out of an address. The file holds one run; the log in `/var/log` keeps them all.
+- **A look is a mode of the update script, not a second program.** `--check` shares the lock, the fetch and the choice of the target with a real run, so what it names is what Update now builds. It simulates the package upgrade and writes no status, so a look can neither raise nor clear an alert.
 
 ### Backups
 
@@ -116,6 +121,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **Seven files named for the weekday,** each replacing the one of a week before, with no clean-up code.
 - **A restore and a reset are one mechanism,** staged and applied at startup. No handler swaps a database under running requests.
 - **An upload is opened as a file nobody else writes,** and its schema is compared statement by statement with what this binary's migrations make, so a file whose triggers were removed is refused.
+- **A restore keeps this installation's tablets.** A tablet's enrollment is a fact about the lobby of today, not about the record of the day the snapshot was taken. The restored database gets the current kiosk rows over the snapshot's: an enrolled tablet stays enrolled, and a revoked one stays revoked, which matters more, since a restore must not be a way to bring a revoked tablet back. A reset still ends every enrollment.
 
 ### The dependency budget
 

@@ -1,6 +1,8 @@
 // Package apply is root's side of the hand-over that internal/system
 // describes. Root's cron starts it each minute, as `visitor system`, and it
-// is the only code of this binary that ever runs as root.
+// stays for that minute: it runs once, and again the moment the service
+// asks for something, so that what a page asks for is under way within
+// seconds. It is the only code of this binary that ever runs as root.
 //
 // It trusts nothing the service wrote. The request is read strictly and
 // every choice is checked against the fixed lists again; a certificate and
@@ -55,6 +57,8 @@ type Paths struct {
 	// Lock is the update run's lock: the two never change the web server at
 	// once.
 	Lock string
+	// Watch is the lock of the one run that watches for what is asked.
+	Watch string
 	// Update is the update run's script.
 	Update string
 	// Group is the group that reads the key, which is Caddy's. Empty leaves
@@ -71,6 +75,7 @@ var Production = Paths{
 	Key:         system.KeyFile,
 	Options:     "/etc/conf.d/caddy",
 	Lock:        "/run/visitor-update.lock",
+	Watch:       "/run/visitor-system.lock",
 	Update:      "/etc/periodic/daily/visitor-update",
 	Group:       "caddy",
 }
@@ -161,8 +166,10 @@ func options(p Paths) string {
 
 // state is what a run remembers for the next.
 type state struct {
-	// UpdateNow is the last request for an update run that was answered.
+	// UpdateNow is the last request for an update run that was answered, and
+	// Check the last one for a look at whether there is anything newer.
 	UpdateNow int64 `json:"update_now"`
+	Check     int64 `json:"check"`
 	// Scheduled is the day of the last scheduled start.
 	Scheduled string `json:"scheduled"`
 	// Started is when an update run was last started.
@@ -171,6 +178,67 @@ type state struct {
 	// stands until another change is asked for.
 	Problem string `json:"problem,omitempty"`
 	Serial  int64  `json:"serial"`
+}
+
+// Watch is root's minute. It runs once, as cron's start of it asks, and then
+// again whenever the service asks for something, until the minute is nearly
+// over and cron starts the next: what an Administrator asks for on a page
+// happens within a second or two, and nothing but a look at two files is
+// spent on the seconds in which nobody asks.
+//
+// span is how long it watches, and tick how often it looks. patience is the
+// time each run gets. Only one watches at a time: a start that finds another
+// still at work, which a slow change of the web server makes it, waits a
+// moment for it and then leaves the minute to it.
+func Watch(ctx context.Context, p Paths, tools Tools, span, tick, patience time.Duration) error {
+	only, err := os.OpenFile(p.Watch, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer only.Close()
+	start := time.Now()
+	for lockFile(only) != nil {
+		if time.Since(start) > 5*time.Second {
+			return nil
+		}
+		time.Sleep(tick)
+	}
+	data, err := os.OpenRoot(p.Data)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+
+	var errs []error
+	seen := ""
+	for first := true; ; first = false {
+		if now := asked(data); first || now != seen {
+			seen = now
+			run, cancel := context.WithTimeout(ctx, patience)
+			errs = append(errs, Run(run, p, tools, time.Now()))
+			cancel()
+		}
+		if time.Since(start)+tick >= span {
+			return errors.Join(errs...)
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(errs...)
+		case <-time.After(tick):
+		}
+	}
+}
+
+// asked is the files the service asks with, as they are now: a change of
+// either is something to look at.
+func asked(data *os.Root) string {
+	var b strings.Builder
+	for _, name := range []string{system.RequestFile, system.Offered} {
+		if info, err := data.Lstat(filepath.Join(system.Folder, name)); err == nil {
+			fmt.Fprintf(&b, "%s %d %d\n", name, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return b.String()
 }
 
 // Run is one run: at most one change of the web server, at most one update
@@ -231,10 +299,15 @@ func Run(ctx context.Context, p Paths, tools Tools, now time.Time) error {
 		if now.Hour() >= request.Updates.Hour {
 			st.Scheduled = today
 		}
-		st.UpdateNow = request.UpdateNow
+		st.UpdateNow, st.Check = request.UpdateNow, request.Check
 	case request.UpdateNow > st.UpdateNow:
+		// An update run looks for what is newer itself.
 		if unstarted = tools.Start(p.Update, "--now"); unstarted == nil {
-			st.UpdateNow, st.Started = request.UpdateNow, now
+			st.UpdateNow, st.Check, st.Started = request.UpdateNow, request.Check, now
+		}
+	case request.Check > st.Check:
+		if unstarted = tools.Start(p.Update, "--check"); unstarted == nil {
+			st.Check, st.Started = request.Check, now
 		}
 	case request.Updates.Due(now, st.Scheduled):
 		if unstarted = tools.Start(p.Update, "--scheduled"); unstarted == nil {

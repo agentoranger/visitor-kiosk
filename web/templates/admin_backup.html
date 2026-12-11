@@ -4,7 +4,7 @@
 
 <div class="columns">
 <section class="card">
-<h2>The last backup</h2>
+<h2>Last Backup</h2>
 {{with .Last}}
 <dl>
   <dt>When</dt><dd>{{.When}}</dd>
@@ -18,7 +18,7 @@
 </section>
 
 <section class="card">
-<h2>By hand</h2>
+<h2>Manual Backup</h2>
 <p class="note">Back up now runs the same job as the schedule, which is also how a new destination is tested. Download takes a fresh snapshot and sends it to this browser.</p>
 <div class="filters">
   <form method="post" action="/admin/backup/run"><button class="primary">{{icon "backup"}}<span>Back up now</span></button></form>
@@ -28,7 +28,7 @@
 </div>
 
 <section class="card">
-<h2>Schedule and destination</h2>
+<h2>Backup Schedule and Destination</h2>
 <p class="note">A backup is a snapshot of the database in a file named for the weekday, so seven are kept, here and at the destination, each replacing the one of a week before. The container itself is never backed up: one script rebuilds it.</p>
 <form method="post" action="/admin/backup" class="stack wide">
   <fieldset>
@@ -90,8 +90,8 @@
 
 <div class="columns">
 <section class="card risky">
-<h2>Restore from a file</h2>
-<p class="note">A restore replaces the whole database with a snapshot, its sites, settings and look included. The file is checked first and refused unless it is a whole kiosk database whose record passes Verify. The database it replaces is kept on the container for seven days, the new record starts with an event that names the old one, and the service's log names you. The service restarts, and every admin signs in again.</p>
+<h2>Restore</h2>
+<p class="note">A restore replaces the whole database with a snapshot, its sites, settings and look included. The tablets enrolled here stay enrolled, and one that was revoked stays revoked, so no kiosk is added again. The file is checked first and refused unless it is a whole kiosk database whose record passes Verify. The database it replaces is kept on the container for seven days, the new record starts with an event that names the old one, and the service's log names you. The service restarts, and every admin signs in again.</p>
 <form method="post" action="/admin/backup/restore" enctype="multipart/form-data" class="stack">
   <label><span>Type <code>{{.Host}}</code> to confirm</span> <input name="confirm" required pattern="{{.HostPattern}}" autocomplete="off" spellcheck="false"></label>
   <label>The snapshot file <input type="file" name="file" required></label>

@@ -97,19 +97,23 @@ provision() {
 
 # The state a second provisioning must leave as it is: every file and link
 # of the configuration and the releases, by content, owner and mode, and the
-# two processes. The update run's status file is new each time, and so is the
+# two processes. The update run's status file and its output are new each
+# time, and so is the
 # answer of root's minute run.
 state() {
   in_kiosk 'sh -s' <<'EOF'
 find /etc /usr/local /var/lib/visitor-update \( -type f -o -type l \) \
-  ! -path '/var/lib/visitor-update/repo.git/*' ! -name status ! -name system.json | sort | while read -r file; do
+  ! -path '/var/lib/visitor-update/repo.git/*' ! -name status ! -name log ! -name system.json | sort | while read -r file; do
   if [ -L "$file" ]; then
     echo "$file -> $(readlink "$file")"
   else
     echo "$file $(stat -c '%a %U:%G' "$file") $(sha256sum <"$file")"
   fi
 done
-pidof visitor caddy
+# The service by its whole command line: root's minute run is the same
+# program, and is there for most of each minute.
+pgrep -x -f /usr/local/bin/visitor
+pidof caddy
 EOF
 }
 
@@ -228,7 +232,7 @@ lab_ssh "$target" 'ls /srv/share/from-kiosk/visitor-*.db >/dev/null' || no 'no s
 play download
 
 step 'the first kiosk, looked at from inside'
-service_rss=$(in_kiosk "sed -n 's/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p' /proc/\$(pidof visitor)/status")
+service_rss=$(in_kiosk "sed -n 's/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p' /proc/\$(pgrep -x -f /usr/local/bin/visitor)/status")
 disk_used=$(in_kiosk "df -hP / | awk 'NR==2 { print \$3 }'")
 binary_size=$(in_kiosk "wc -c <$releases/current/visitor")
 [ "$service_rss" -lt 51200 ] || no "the service holds $service_rss kB, over the budget of 50 MB"
@@ -283,8 +287,8 @@ for user in visitor visitor-build caddy; do
   *) echo "$user has a password" ;;
   esac
 done
-grep -q 'NoNewPrivs:.1' "/proc/$(pidof visitor)/status" || echo 'the service could gain privileges'
-[ "$(stat -c %U "/proc/$(pidof visitor)")" = visitor ] || echo 'the service does not run as its own user'
+grep -q 'NoNewPrivs:.1' "/proc/$(pgrep -x -f /usr/local/bin/visitor)/status" || echo 'the service could gain privileges'
+[ "$(stat -c %U "/proc/$(pgrep -x -f /usr/local/bin/visitor)")" = visitor ] || echo 'the service does not run as its own user'
 [ "$(stat -c %U "/proc/$(pidof caddy)")" = caddy ] || echo 'Caddy does not run as its own user'
 [ "$(stat -c '%U %a' /var/log/visitor/visitor.log)" = 'root 640' ] || echo 'the service log is not root-only'
 EOF

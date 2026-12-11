@@ -18,21 +18,21 @@
 
 {{if .Rows}}
 <section class="card">
-<p class="actions"><a class="button" href="{{.Export}}">{{icon "export"}}<span>Export these visits as CSV</span></a></p>
+<p class="actions"><a class="button" href="{{.Export}}">{{icon "export"}}<span>Export as CSV</span></a></p>
 {{if .More}}<p class="note">These are the newest 500. The export holds them all; a narrower search shows the rest.</p>{{end}}
 <div class="scroll">
 <table>
   <thead>
-    <tr><th>Checked in</th><th>Site</th><th>Name</th><th>Company</th><th>Host</th><th>State</th><th>Ended</th></tr>
+    <tr><th>Name</th><th>Company</th><th>US person</th><th>Site</th><th>Host</th><th>Check in</th><th>Check out</th><th>State</th></tr>
   </thead>
   <tbody>
     {{range .Rows}}
     <tr>
-      <td><a href="/admin/visits/{{.ID}}">{{.When}}</a></td>
-      <td>{{.Site}}</td>
-      {{if .Purged}}<td colspan="3" class="note">Details purged</td>{{else}}<td>{{.Name}}</td><td>{{.Company}}</td><td>{{.Host}}</td>{{end}}
-      <td>{{.State}}</td>
+      {{if .Purged}}<td><a href="/admin/visits/{{.ID}}">Details purged</a></td><td></td><td></td><td>{{.Site}}</td><td></td>
+      {{else}}<td><a href="/admin/visits/{{.ID}}">{{.Name}}</a></td><td>{{.Company}}</td><td>{{.USPerson}}</td><td>{{.Site}}</td><td>{{.Host}}</td>{{end}}
+      <td>{{.When}}</td>
       <td>{{.Ended}}</td>
+      <td>{{.State}}</td>
     </tr>
     {{end}}
   </tbody>

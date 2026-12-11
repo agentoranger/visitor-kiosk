@@ -10,7 +10,7 @@
   <dt>Visit id</dt><dd><code>{{.ID}}</code></dd>
   <dt>Site</dt><dd>{{.Site}}</dd>
   <dt>Kiosk</dt><dd>{{.Kiosk}}</dd>
-  <dt>Checked in</dt><dd>{{.When}}</dd>
+  <dt>Check in</dt><dd>{{.When}}</dd>
   <dt>State</dt><dd>{{.State}}{{with .Ended}}, {{.}}{{end}}</dd>
 </dl>
 {{if .Open}}
@@ -30,7 +30,7 @@
   <dt>Name</dt><dd>{{.Detail.Name}}</dd>
   <dt>Company</dt><dd>{{.Detail.Company}}</dd>
   <dt>Email</dt><dd>{{.Detail.Email}}</dd>
-  <dt>Visiting</dt><dd>{{.Detail.Host}}</dd>
+  <dt>Host</dt><dd>{{.Detail.Host}}</dd>
   <dt>Purpose</dt><dd>{{.Detail.Purpose}}</dd>
   <dt>US person</dt><dd>{{.USPerson}}</dd>
 </dl>
@@ -39,7 +39,7 @@
 </div>
 
 <section class="card">
-<h2>The agreement: NDA version {{.NDA.ID}}</h2>
+<h2>Agreement: NDA Version {{.NDA.ID}}</h2>
 <p class="note">Published {{.Published}} by {{.NDA.PublishedBy}}. SHA-256 of the text: <code>{{.NDA.SHA256}}</code></p>
 <div class="nda">
   {{range .Text}}<p>{{.}}</p>
@@ -48,7 +48,7 @@
 </section>
 
 <section class="card">
-<h2>Record</h2>
+<h2>Audit Trail</h2>
 <p class="note">Each event's hash covers the event and the hash before it. The check-in commits to the visitor's details through their digest{{with .Digest}}: <code>{{.}}</code>{{end}}</p>
 <div class="scroll">
 <table>

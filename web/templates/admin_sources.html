@@ -9,7 +9,7 @@
 
 <form method="post" action="/admin/sources" class="cards">
   <section class="card stack wide">
-  <h2>Second factor</h2>
+  <h2>Two-Factor Authentication</h2>
   <label class="choice"><input type="checkbox" name="factor"{{if .RequireFactor}} checked{{end}}> Require a second factor of every account that signs in with a password, local or Active Directory</label>
   <p class="note">While this is off, each account decides on its own account page. Once it is on, an account without a second factor reaches only that page until it has set one up, yours included. For sign-ins through Microsoft the second factor is Conditional Access, in Entra ID.</p>
   </section>

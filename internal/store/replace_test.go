@@ -550,3 +550,85 @@ func TestARestoreTakesASnapshotThatWasAnalyzed(t *testing.T) {
 		t.Errorf("a snapshot with sqlite_stat1: %v", err)
 	}
 }
+
+// A restore changes the record and not who is enrolled: a tablet that was
+// revoked since the snapshot stays revoked, one that was enrolled since stays
+// enrolled, and one that was registered and never enrolled is not carried.
+func TestARestoreKeepsTheTabletsAsTheyAre(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	path := snapshot(t, f.Store)
+	later := t0.Add(time.Minute)
+	if err := f.RevokeKiosk(ctx, f.kiosk.ID, later); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := f.CreateKiosk(ctx, "STL", "Dock", later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.Enroll(ctx, code, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.CreateKiosk(ctx, "STL", "Spare", later); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage(t, f.Store, path); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err := ApplyPending(ctx, f.path, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	s := reopen(t, f.path)
+	if _, err := s.KioskByToken(ctx, f.token); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a tablet that was revoked since the snapshot: %v", err)
+	}
+	if k, err := s.KioskByToken(ctx, second); err != nil || k.Site != "STL" || k.Label != "Dock" {
+		t.Errorf("a tablet that was enrolled since the snapshot: %+v, %v", k, err)
+	}
+	if list, err := s.Kiosks(ctx); err != nil || len(list) != 2 {
+		t.Errorf("the tablets after the restore: %+v, %v", list, err)
+	}
+	if report, err := s.Verify(ctx, nil); err != nil || !report.OK() {
+		t.Errorf("verify after the restore: %+v, %v", report, err)
+	}
+}
+
+// A snapshot of another installation numbers its tablets by itself. The
+// tablet enrolled here keeps working under a number of its own, and the
+// snapshot's tablet keeps the number its events name.
+func TestARestoreFromElsewhereKeepsBothTablets(t *testing.T) {
+	ctx := t.Context()
+	elsewhere := setup(t)
+	elsewhere.checkIn(t, 1, "Ada Lovelace", t0)
+	path := snapshot(t, elsewhere.Store)
+
+	here := open(t)
+	_, code, err := here.CreateKiosk(ctx, "NYC", "Lobby", t0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := here.Enroll(ctx, code, t0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stage(t, here, path); err != nil {
+		t.Fatal(err)
+	}
+	here.Close()
+	if _, err := ApplyPending(ctx, here.path, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	s := reopen(t, here.path)
+	theirs, err := s.KioskByToken(ctx, elsewhere.token)
+	if err != nil || theirs.ID != elsewhere.kiosk.ID {
+		t.Errorf("the snapshot's tablet: %+v, %v", theirs, err)
+	}
+	ours, err := s.KioskByToken(ctx, token)
+	if err != nil || ours.ID == theirs.ID {
+		t.Errorf("the tablet enrolled here: %+v, %v", ours, err)
+	}
+}

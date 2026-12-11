@@ -324,15 +324,17 @@ func TestSignInThroughTheDirectory(t *testing.T) {
 	if halUser.Source != store.SourceLDAP || halUser.Role != store.RoleHost || halUser.Password != "" || halUser.SeenAt.IsZero() {
 		t.Fatalf("Hal's user: %+v", halUser)
 	}
-	if w := f.request("POST", fmt.Sprintf("/admin/users/%d", halUser.ID), admin, url.Values{"action": {"sites"}, "site": {"NYC"}}); w.Code != http.StatusOK {
+	if w := f.request("POST", "/admin/users", admin, url.Values{"action": {"save"}, fmt.Sprintf("host-%d", halUser.ID): {"1"}, fmt.Sprintf("site-%d", halUser.ID): {"NYC"}}); w.Code != http.StatusOK {
 		t.Fatalf("Hal's sites: %d", w.Code)
 	}
 	if page := f.request("GET", "/admin/visits", hal, nil).Body.String(); !strings.Contains(page, "Jane Doe") {
 		t.Error("a Host with the site does not see its visit")
 	}
 	// The password and the role of such an account are the directory's.
+	if w := f.request("POST", "/admin/users", admin, url.Values{"action": {"save"}, fmt.Sprintf("role-%d", halUser.ID): {"administrator"}}); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "is given where that account signs in") {
+		t.Errorf("the role of a directory account: %d", w.Code)
+	}
 	for want, form := range map[string]url.Values{
-		"The role of that account is given":    {"action": {"role"}, "role": {"administrator"}},
 		"The password of that account is kept": {"action": {"password"}, "password": {"a password from here"}},
 	} {
 		if w := f.request("POST", fmt.Sprintf("/admin/users/%d", halUser.ID), admin, form); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {

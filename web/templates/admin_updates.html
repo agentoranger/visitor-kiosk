@@ -1,22 +1,26 @@
 {{define "content"}}
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
-{{template "answer" .Answer}}
+{{if .Busy}}<p class="notice" role="status">A run is under way. This page follows it: it loads itself again every other second, through the restart of the service as well.</p>
+{{else}}{{template "answer" .Answer}}{{end}}
 
 <div class="columns">
 <section class="card">
-<h2>What is running</h2>
+<h2>Deployment Status</h2>
 <dl>
   <dt>Release</dt><dd><code>{{.Version}}</code></dd>
-  <dt>Next run</dt><dd>{{if .Next}}{{.Next}}, or up to half an hour later{{else}}None is scheduled{{end}}</dd>
-  {{with .Started}}<dt>Last started from here</dt><dd>{{.}}</dd>{{end}}
+  <dt>Next scheduled run</dt><dd>{{if .Next}}{{.Next}}, or up to half an hour later{{else}}None is scheduled{{end}}</dd>
+  {{with .Started}}<dt>Last run started</dt><dd>{{.}}</dd>{{end}}
 </dl>
-<p class="note">An update run upgrades the system's packages, the web server among them, and then builds the newest release from the repository and starts it. A release that does not answer healthy is taken out again by the same run.</p>
-<form method="post" action="/admin/updates/run"><button class="primary">{{icon "sync"}}<span>Update now</span></button></form>
+<p class="note">An update run upgrades the system's packages, the web server among them, and then builds the newest release from the repository and starts it. A release that does not answer healthy is taken out again by the same run. Check for updates only looks, and changes nothing.</p>
+<div class="actions">
+  <form method="post" action="/admin/updates/run"><button class="primary"{{if .Busy}} disabled{{end}}>{{icon "sync"}}<span>Update now</span></button></form>
+  <form method="post" action="/admin/updates/check"><button{{if .Busy}} disabled{{end}}>{{icon "search"}}<span>Check for updates</span></button></form>
+</div>
 </section>
 
 <section class="card">
-<h2>The last run</h2>
+<h2>Last Update</h2>
 {{if .Notes}}
 {{if .Failed}}<p class="problem">It failed.</p>{{end}}
 <ul>
@@ -28,20 +32,28 @@
 </section>
 </div>
 
+{{if or .Output .Busy}}
 <section class="card">
-<h2>Schedule</h2>
+<h2>Update Output</h2>
+<p class="note">{{if .Busy}}What the run has written so far, the newest line last.{{else}}What the last run, or the last look, wrote as it went.{{end}}</p>
+<div class="output"><pre>{{if .Output}}{{.Output}}{{else}}Starting.{{end}}</pre></div>
+</section>
+{{end}}
+
+<section class="card">
+<h2>Update Schedule</h2>
 <form method="post" action="/admin/updates" class="stack wide">
   <label class="choice"><input type="checkbox" name="automatic"{{if .Updates.Automatic}} checked{{end}}> Update automatically <small>Recommended. With this off nothing is updated, security fixes included, until someone presses Update now.</small></label>
   <label>Start after, on the clock of {{.Zone}}
     <select name="hour">{{range .Hours}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
   <fieldset>
     <legend>On</legend>
-    <div class="fields">
+    <div class="fields short">
     {{range .Days}}<label class="choice"><input type="checkbox" name="day" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>
     {{end}}
     </div>
   </fieldset>
-  <p class="note">A run starts at a random minute of the half hour after the time, so that installations do not all reach the mirrors at once. A release restarts the service once, which a tablet rides out: it shows its page again within seconds.</p>
+  <p class="note">A run starts at a random minute of the half hour after the time, so that installations do not all reach the mirrors at once. A release restarts the service once, which a tablet rides out: a request waits for the new start and is answered by it.</p>
   <p class="save"><button class="primary">{{icon "save"}}<span>Save</span></button></p>
 </form>
 </section>

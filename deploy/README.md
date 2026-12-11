@@ -45,12 +45,12 @@ A kiosk reads a public repository over HTTPS with no credential. To follow a pri
 
 ## What runs by itself
 
-- **Each minute**, from root's crontab: `visitor system`, root's own run. It applies what an Administrator asked for on the Web server, Certificate and Updates pages, after checking all of it again, puts back a change that Caddy refuses or that leaves the service unanswered, and starts the update run when its time has come. Its answer to the pages is `/var/lib/visitor-update/system.json`.
+- **Each minute**, from root's crontab: `visitor system`, root's own run. It applies what an Administrator asked for on the Web server, Certificate and Updates pages, after checking all of it again, puts back a change that Caddy refuses or that leaves the service unanswered, and starts the update run when its time has come. It then watches the service's folder for the rest of its minute and runs again the moment a page asks for something, so that a change, an Update now or a Check for updates is under way within seconds. Its answer to the pages is `/var/lib/visitor-update/system.json`.
 - **Every day after 02:00** on the container's clock, plus up to half an hour, unless the Updates page says other days, another hour, or not at all: `visitor-update`. It upgrades the packages, fetches `main` and the release tags, builds the highest tag on `main` that is newer than what runs, switches to it, and asks `/healthz` through Caddy. A release that does not answer healthy is switched back, and its tag is recorded in `/var/lib/visitor-update/failed` and not tried again, unless the release that ran before it fails the same check: that points at a system package, and the run says so and stops. When the Go package changed and there is no newer release, the running one is built again.
-- **The outcome** is in `/var/lib/visitor-update/status`: the time, a few notes, and a line `update_failed` or `certificate_expiring` when that alert is raised. The service reads the file every minute and shows the alerts in `/healthz` and on every Administrator's page. The whole output of every run is in `/var/log/visitor-update.log`.
+- **The outcome** is in `/var/lib/visitor-update/status`: the time, a few notes, and a line `update_failed` or `certificate_expiring` when that alert is raised. The service reads the file every minute and shows the alerts in `/healthz` and on every Administrator's page. A run writes what it does, step by step, to `/var/lib/visitor-update/log`, which the Updates page shows while the run goes and afterwards; a credential in the repository's address is never written. At its end the run adds that output to `/var/log/visitor-update.log`, which keeps every run's.
 - **The service's log** is `/var/log/visitor/visitor.log`, JSON lines, written by the supervisor and not writable by the service.
 
-To run the update now: the Updates page's button, or `/etc/periodic/daily/visitor-update --now`.
+To run the update now: the Updates page's button, or `/etc/periodic/daily/visitor-update --now`. To only look for newer packages and a newer release, and change nothing: the page's Check for updates, or the same script with `--check`.
 
 ## Where things are
 
@@ -61,7 +61,7 @@ To run the update now: the Updates page's button, or `/etc/periodic/daily/visito
 | `/usr/local/bin/visitor`, `/etc/init.d/visitor`, `/etc/caddy/Caddyfile`, `/etc/logrotate.d/visitor`, `/etc/periodic/daily/visitor-update` | Links into `current`, made once by provisioning |
 | `/etc/visitor/` | The certificate, the repository's address, the settings file, a deploy key where one was brought, and in `web/` the web server's configuration once a page has changed it |
 | `/var/lib/visitor/` | The database, the snapshots, the backup settings, the sign-in sources' settings, the database's tuning, in `system/` what the pages ask of root's run, and in `media/` the uploaded logo and background. The only thing worth keeping. |
-| `/var/lib/visitor-update/` | The fetched repository, the status file, the list of failed releases, root's answer to the pages |
+| `/var/lib/visitor-update/` | The fetched repository, the status file, the last run's output, the list of failed releases, root's answer to the pages |
 
 ## When a release failed
 
@@ -91,7 +91,7 @@ The start puts the account `admin` back as a new installation has it: enabled, a
 
 ## Renew the certificate
 
-Upload it on the Certificate page, as the files the authority or Windows gave (PEM, DER or a PFX, with its password where it has one). Root's run checks it against its key, its dates and its names, installs it and starts Caddy again within a minute, and leaves everything as it was when the certificate is refused or Caddy does not take it. The page also makes the key and the signing request, so that only the authority's answer is uploaded.
+Upload it on the Certificate page, as the files the authority or Windows gave (PEM, DER or a PFX, with its password where it has one). Root's run checks it against its key, its dates and its names, installs it and starts Caddy again within seconds, and leaves everything as it was when the certificate is refused or Caddy does not take it. The page also makes the key and the signing request, so that only the authority's answer is uploaded.
 
 By hand, as root: replace the two files in `/etc/visitor/tls/` (owner `root:caddy`, mode 0640) and run `rc-service caddy restart`. Caddy's admin endpoint is off, so there is no reload: the restart takes under a second. `certificate_expiring` clears with the next update run.
 

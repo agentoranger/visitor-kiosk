@@ -73,15 +73,16 @@ func (h *Handler) filter(r *http.Request, user store.User) (search, store.Filter
 
 // visitRow is one line of the search page.
 type visitRow struct {
-	ID      string
-	When    string
-	Site    string
-	Name    string
-	Company string
-	Host    string
-	State   string
-	Ended   string
-	Purged  bool
+	ID       string
+	When     string
+	Site     string
+	Name     string
+	Company  string
+	USPerson string
+	Host     string
+	State    string
+	Ended    string
+	Purged   bool
 }
 
 type visitsPage struct {
@@ -129,7 +130,7 @@ func (h *Handler) visits(w http.ResponseWriter, r *http.Request, user store.User
 	for _, v := range list {
 		page.Rows = append(page.Rows, visitRow{
 			ID: v.ID, When: h.when(v.Site, v.CheckedIn), Site: v.Site,
-			Name: v.Detail.Name, Company: v.Detail.Company, Host: v.Detail.Host,
+			Name: v.Detail.Name, Company: v.Detail.Company, USPerson: yesNo(v.Detail.USPerson), Host: v.Detail.Host,
 			State: stateWords(v), Ended: h.when(v.Site, v.Ended), Purged: v.Purged,
 		})
 	}
@@ -210,10 +211,7 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request, user store.User
 		NDA: rec.NDA, Published: h.when(v.Site, rec.NDA.PublishedAt), Text: visit.Paragraphs(rec.NDA.Body),
 		Printed: h.when(v.Site, h.now()),
 	}
-	page.USPerson = "No"
-	if v.Detail.USPerson {
-		page.USPerson = "Yes"
-	}
+	page.USPerson = yesNo(v.Detail.USPerson)
 	who := v.Detail.Name
 	if v.Detail.Company != "" {
 		who += " of " + v.Detail.Company
@@ -262,6 +260,14 @@ func (h *Handler) checkOut(w http.ResponseWriter, r *http.Request, user store.Us
 	default:
 		http.Redirect(w, r, "/admin/visits/"+id, http.StatusSeeOther)
 	}
+}
+
+// yesNo is a yes or a no as a page says it.
+func yesNo(yes bool) string {
+	if yes {
+		return "Yes"
+	}
+	return "No"
 }
 
 // cmpLabel names a kiosk by its label and number.

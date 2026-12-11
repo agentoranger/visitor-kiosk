@@ -309,6 +309,66 @@ func madeSchema(ctx context.Context, list []migration) (map[string]string, error
 	return readSchema(ctx, db)
 }
 
+// tablet is a kiosk's whole row, as a restore carries it from the database
+// it replaces into the one that takes over.
+type tablet struct {
+	id                                                  int64
+	site, label, created                                string
+	codeHash, codeExpires, tokenHash, enrolled, revoked sql.NullString
+}
+
+func (s *Store) tablets(ctx context.Context) ([]tablet, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT id, site, label, created_at, code_hash, code_expires_at,
+		token_hash, enrolled_at, revoked_at FROM kiosk ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []tablet
+	for rows.Next() {
+		var t tablet
+		if err := rows.Scan(&t.id, &t.site, &t.label, &t.created, &t.codeHash, &t.codeExpires, &t.tokenHash, &t.enrolled, &t.revoked); err != nil {
+			return nil, err
+		}
+		list = append(list, t)
+	}
+	return list, rows.Err()
+}
+
+// keepTablets brings the installation's tablets into a restored database:
+// nobody enrolls a tablet again because the record was restored, and a
+// tablet that was revoked does not come back with an older snapshot. A
+// tablet the snapshot knows as well is as it is now. One that was enrolled
+// since the snapshot was taken is added under the next free number, since
+// the snapshot's events may name its old number for another tablet. A
+// tablet only the snapshot knows stays as the snapshot has it.
+func (s *Store) keepTablets(ctx context.Context, list []tablet) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, t := range list {
+			// The same tablet is the same number, site and moment it was made.
+			result, err := tx.ExecContext(ctx, `UPDATE OR IGNORE kiosk
+				SET label = ?, code_hash = ?, code_expires_at = ?, token_hash = ?, enrolled_at = ?, revoked_at = ?
+				WHERE id = ? AND site = ? AND created_at = ?`,
+				t.label, t.codeHash, t.codeExpires, t.tokenHash, t.enrolled, t.revoked, t.id, t.site, t.created)
+			if err != nil {
+				return err
+			}
+			same, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			// Of the others, only a tablet in use is worth a row.
+			if same == 0 && t.tokenHash.Valid && !t.revoked.Valid {
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kiosk (site, label, token_hash, created_at, enrolled_at)
+					VALUES (?, ?, ?, ?, ?)`, t.site, t.label, t.tokenHash, t.created, t.enrolled); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // markReplaced writes the first event of a database that takes another
 // one's place: a restore or reset event whose replaced head is the last row
 // hash of the chain it replaces, so that the chain itself shows that an
@@ -416,6 +476,11 @@ func replace(ctx context.Context, dir *os.Root, path string, note []byte, now ti
 		return nil, err
 	}
 	result.Replaced, err = old.Head(ctx)
+	// A restore changes the record, and not which tablets are enrolled.
+	var tablets []tablet
+	if err == nil && staged.Kind == visit.Restore {
+		tablets, err = old.tablets(ctx)
+	}
 	if err == nil {
 		err = old.keep(ctx, copyName)
 	}
@@ -429,7 +494,9 @@ func replace(ctx context.Context, dir *os.Root, path string, note []byte, now ti
 	if err != nil {
 		return nil, err
 	}
-	result.Head, err = fresh.markReplaced(ctx, staged.Kind, result.Replaced.Hash, now)
+	if err = fresh.keepTablets(ctx, tablets); err == nil {
+		result.Head, err = fresh.markReplaced(ctx, staged.Kind, result.Replaced.Hash, now)
+	}
 	if err = errors.Join(err, fresh.Close()); err != nil {
 		return nil, err
 	}

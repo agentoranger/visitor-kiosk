@@ -7,6 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"mime/multipart"
 	"net/http"
@@ -368,11 +369,60 @@ func TestTheUpdatesPage(t *testing.T) {
 		t.Errorf("turned off: %d", w.Code)
 	}
 
-	// By hand.
+	// By hand: root's run is asked, and the page follows the run.
 	before := f.system.Request()
 	w = f.request("POST", "/admin/updates/run", session, url.Values{})
-	if after := f.system.Request(); w.Code != http.StatusAccepted || after.UpdateNow != before.Serial+1 || !strings.Contains(f.logs.String(), `"changed":"update now"`) {
+	after := f.system.Request()
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/updates" || after.UpdateNow != before.Serial+1 || !strings.Contains(f.logs.String(), `"changed":"update now"`) {
 		t.Errorf("update now: %d %+v", w.Code, after)
+	}
+	// Until the run has ended the page loads itself again, and offers no
+	// second run: one that is asked for all the same changes nothing.
+	follows := func(what string, want ...string) {
+		t.Helper()
+		w := f.request("GET", "/admin/updates", session, nil)
+		if w.Header().Get("Refresh") != "2" || !strings.Contains(w.Body.String(), `<button class="primary" disabled>`) {
+			t.Errorf("%s: the page does not follow the run", what)
+		}
+		for _, text := range want {
+			if !strings.Contains(w.Body.String(), text) {
+				t.Errorf("%s: the page lacks %q", what, text)
+			}
+		}
+	}
+	follows("asked for", "A run is under way", "Starting.")
+	if w = f.request("POST", "/admin/updates/check", session, url.Values{}); w.Code != http.StatusSeeOther || f.system.Request().Serial != after.Serial {
+		t.Errorf("a look while a run is asked for: %d", w.Code)
+	}
+	f.rootAnswers("", nil)
+	output := func(text string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(f.answers, system.OutputFile)
+		if err := errors.Join(os.WriteFile(path, []byte(text), 0o644), os.Chtimes(path, f.now.Add(-age), f.now.Add(-age))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output("12:00:01 the run starts (--now)\n12:00:02 fetch the <repository>\n", time.Second)
+	follows("under way", "12:00:02 fetch the &lt;repository&gt;")
+	// A run that ended is no longer followed, and neither is one that went
+	// silent without an end. What it wrote stays on the page.
+	for what, write := range map[string]func(){
+		"ended":   func() { output("12:00:02 fetch the repository\n12:03:10 the run ended, well\n", time.Second) },
+		"stopped": func() { output("12:00:02 fetch the repository\n", system.Silence+time.Second) },
+	} {
+		write()
+		w = f.request("GET", "/admin/updates", session, nil)
+		if w.Header().Get("Refresh") != "" || strings.Contains(w.Body.String(), "A run is under way") || !strings.Contains(w.Body.String(), "fetch the repository") ||
+			strings.Contains(w.Body.String(), " disabled>") {
+			t.Errorf("a run that %s is still followed, or its output is gone", what)
+		}
+	}
+	// A look at what a run would bring is asked for the same way.
+	before = f.system.Request()
+	w = f.request("POST", "/admin/updates/check", session, url.Values{})
+	if after := f.system.Request(); w.Code != http.StatusSeeOther || after.Check != before.Serial+1 || after.UpdateNow != before.UpdateNow ||
+		!strings.Contains(f.logs.String(), `"changed":"check for updates"`) {
+		t.Errorf("check for updates: %d %+v", w.Code, after)
 	}
 
 	// A run that failed says so.

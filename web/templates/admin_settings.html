@@ -10,13 +10,13 @@
   </section>
 
   <section class="card stack wide">
-  <h2>Public address</h2>
+  <h2>Public Address</h2>
   <label>Address <input type="url" name="address" value="{{.Address}}" maxlength="255" placeholder="{{.Here}}" spellcheck="false" autocomplete="off"></label>
   <p class="note">The HTTPS address at which staff and tablets reach this installation, without a path. You are using <code>{{.Here}}</code> now. Entra ID sends a sign-in back to this address{{with .Callback}}, at <code>{{.}}</code>{{end}}, so Sign in with Microsoft is offered only once it is set. A restore and a reset ask for its host name.</p>
   </section>
 
   <section class="card stack wide">
-  <h2>Retention</h2>
+  <h2>Data Retention</h2>
   <label>Days a visitor's details are kept <input name="retention" value="{{.Retention}}" inputmode="numeric" maxlength="5" placeholder="365" autocomplete="off"></label>
   <p class="note">Once a visit is that many days old, the visitor's details are purged: name, company, email, host and purpose. The visit's events stay in the record and still show that it took place. While this is empty, nothing is ever purged. A purge cannot be undone, so a shorter period takes away details for good within a minute of being saved.</p>
   </section>
@@ -25,7 +25,7 @@
 </form>
 
 <section class="card">
-<h2>Set elsewhere</h2>
+<h2>Other Settings</h2>
 <dl>
   <dt>Buildings and time zones</dt><dd><a href="/admin/sites">Sites</a></dd>
   <dt>Colours and style</dt><dd><a href="/admin/appearance">Appearance</a></dd>
