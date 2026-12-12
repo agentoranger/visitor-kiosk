@@ -194,6 +194,13 @@ v0.2.1-*-go1.0.0) no 'the running release was not rebuilt' ;;
 v0.2.1-*-go*) ;;
 *) no 'the rebuild left another release running' ;;
 esac
+# A release is built for the level of the processor it runs on: its program
+# says which, and its folder's name ends in it.
+built_for=$(in_kiosk "go version -m $releases/current/visitor | sed -n 's/.*GOAMD64=//p'")
+case $(in_kiosk "readlink $releases/current") in
+*-go*+"$built_for") ;;
+*) no "the release's name does not end in the level its program was built for ($built_for)" ;;
+esac
 play health v0.2.1 none
 
 step 'a day at the kiosk: the transport, an admin, a guest, the record'
@@ -378,5 +385,5 @@ in_kiosk "for try in \$(seq 30); do [ -f /var/lib/visitor-update/system.json ] &
 step 'measured'
 say "the first build: $build_seconds seconds, and the container's memory peaked at $((build_peak / 1048576)) MB of 2048"
 say "the second build, in 1024 MB: $small_seconds seconds"
-say "the service: $service_rss kB resident at rest, $cold_start ms from a cold start to healthy; the binary: $binary_size bytes"
+say "the service: $service_rss kB resident at rest, $cold_start ms from a cold start to healthy; the binary: $binary_size bytes, built for $built_for"
 say "the container: $disk_used of its disk used"

@@ -93,7 +93,7 @@ if [ -d "$seed" ]; then
 fi
 
 # The container follows Alpine's newest stable release, so the next one
-# arrives by the nightly upgrade and no file here ever names a version.
+# arrives by the update run's upgrade and no file here ever names a version.
 scratch=$(mktemp)
 made=
 trap 'rm -rf "$scratch" "$made"' EXIT
@@ -107,7 +107,7 @@ apk upgrade --available --quiet
 
 # Caddy serves, Go and git build each release, the SSH and SMB clients carry
 # the backups an admin may set up, curl and openssl are the update run's
-# checks, and the time zone data puts the nightly job in the site's night.
+# checks, and the time zone data puts the update run on the site's clock.
 missing=
 for package in caddy go git openssh-client-default openssh-keygen samba-client \
   curl openssl logrotate tzdata; do
@@ -255,7 +255,7 @@ if [ "$certificate_changed" != 0 ] && rc-service caddy status >/dev/null 2>&1; t
   rc-service --quiet caddy restart
 fi
 
-# The update run does the rest, as it will every night: it fetches the
+# The update run does the rest, as it will on its schedule: it fetches the
 # repository, builds the newest release, starts it and asks it for its
 # health. The first run uses the copy beside this script, since the release
 # that brings its own is not built yet.

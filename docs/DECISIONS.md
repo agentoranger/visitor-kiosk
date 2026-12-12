@@ -89,7 +89,8 @@ Never to be done: the database in a Git repository. History would keep every pur
 
 ### Updates and releases
 
-- **The Go version is part of a release's name.** A rebuild after a Go update is then a release like any other, with the one before it kept.
+- **The Go version and the processor's level are part of a release's name.** A rebuild after a Go update, or on another processor, is then a release like any other, with the one before it kept.
+- **A release is built for the level of its own processor,** by the owner's rule that whatever is compiled is compiled for the hardware it runs on. No gain was measured: on a processor of level v4, no handler is faster at v3 or v4 than at v1 by more than two runs differ, because the time is SQLite's and the template engine's and the compiler uses little of the newer instructions. The price is that a release starts on no lesser processor: a container moved to one is down until root's daily job has built the release again, a day at most.
 - **Only a release that was switched in and did not answer healthy is recorded as failed,** and it is never tried again. It would otherwise be built, switched in and rolled back on every run.
 - **The health check asks Caddy on the loopback address and does not verify the certificate.** The request never leaves the container, and the certificate has a check of its own.
 - **The release script is the gate, and there is no Git hook:** the workstation has no Go. The tag means "this commit passed", which is what a signature would stand in for.

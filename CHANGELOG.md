@@ -19,6 +19,7 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Sign-in:** what a page asks for by itself does not count as use of the session, so a screen left open still signs out after 30 minutes.
 - **Sign-in and Web server:** the fields of a source that is switched off, and the TLS 1.2 suites while TLS 1.2 is off, are shown dimmed. They are saved as before.
 - **Updates:** Update now and Check for updates go through the same steps, so Update now with nothing newer takes about a second, and a check also asks the service whether it is healthy.
+- **Updates:** on x86-64 a release is built for the processor of its own container. The update run after the one that brings this release builds it once more for that reason, which restarts the service. A container moved to a host with a lesser processor builds its release again by itself within a day, or at once with `visitor-update --now` as root.
 - **Speed:** the minute's housekeeping takes the database's one writer only when there is something to close or purge, and the Home page counts in the database.
 
 ### Fixed

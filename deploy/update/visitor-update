@@ -8,7 +8,7 @@
 # what a look does, and takes as long.
 #
 # A release is a folder, /usr/local/lib/visitor/<tag>-<commit>-<go version>,
-# that holds the binary and the four files of deploy/ that the system uses:
+# with +<level> at its end where it was built for a level of x86-64, that holds the binary and the four files of deploy/ that the system uses:
 # the Caddyfile, the service script, the log rotation and this script. The
 # system reaches all five through one link, `current`, so a release is
 # switched in, and switched back, by one rename.
@@ -37,11 +37,45 @@ if [ -f /etc/visitor/repository ]; then
   url=$(cat /etc/visitor/repository)
 fi
 
-# Until a release brought the schedule, root's daily job started this run,
-# and its link is still there. Once the minute run keeps the schedule, the
-# daily job has nothing to do.
+# processor_level: the x86-64 level of this processor, v1 to v4, as the flags
+# the kernel names for it say, and nothing on another architecture. Go builds
+# for v1 unless it is told, and a program built for a level starts on no
+# processor below it.
+processor_level() {
+  [ "$(go env GOARCH 2>/dev/null)" = amd64 ] || return 0
+  flags=" $(sed -n 's/^flags[[:space:]]*: //p' /proc/cpuinfo | head -n 1) "
+  reached=v1
+  for rung in 'v2 cx16 lahf_lm popcnt pni sse4_1 sse4_2 ssse3' \
+    'v3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave' \
+    'v4 avx512f avx512bw avx512cd avx512dq avx512vl'; do
+    for flag in ${rung#* }; do
+      case $flags in
+      *" $flag "*) ;;
+      *)
+        echo "$reached"
+        return 0
+        ;;
+      esac
+    done
+    reached=${rung%% *}
+  done
+  echo "$reached"
+}
+
+# Root's daily jobs hold a link to this script and start it with no
+# argument. Where the minute run keeps the schedule, that start has nothing
+# to do, but for one case: a release built for a higher level than this
+# processor's, which a container moved to another host can meet. Such a
+# release does not start, root's minute run with it, and this start is then
+# the one that builds it again.
 if [ $# = 0 ] && [ -f /etc/visitor/web/state.json ]; then
-  exit 0
+  built=$(readlink "$releases/current" || true)
+  built=${built##*+v}
+  here=$(processor_level)
+  case $built in
+  [2-4]) [ "$built" -gt "${here#v}" ] || exit 0 ;;
+  *) exit 0 ;;
+  esac
 fi
 
 exec >>/var/log/visitor-update.log 2>&1
@@ -74,9 +108,8 @@ until flock -n 9; do
   sleep 2
 done
 
-# From here on the run writes into a file of its own, which the service
-# reads and the Updates page shows line by line. It holds this run and no
-# other, and the run's end adds it to the log.
+# From here on the run writes into the file the Updates page shows, which
+# holds this run and no other.
 : >"$state/log"
 exec >>"$state/log" 2>&1
 
@@ -212,7 +245,8 @@ fi
 
 # A look asks what an upgrade would bring, and brings nothing. Whether an
 # upgrade put another Caddy in the program's place is told by the file, not
-# by reading it: its 60 MB, read twice, cost every run two thirds of a second.
+# by reading it: its 60 MB, read twice, would cost every run two thirds of a
+# second.
 begin "$([ -n "$look" ] && echo 'look for newer packages' || echo 'upgrade the packages')"
 caddy_was=$(stat -c '%i %s %Y' /usr/sbin/caddy)
 apk update
@@ -223,7 +257,11 @@ if [ "$(stat -c '%i %s %Y' /usr/sbin/caddy)" != "$caddy_was" ]; then
   note 'the Caddy package changed'
   rc-service caddy restart 9>&- || true
 fi
+# What a release is built with, which the name of its folder ends in: the Go
+# package and, on x86-64, this processor's level.
 go=$(go env GOVERSION)
+level=$(processor_level)
+[ -z "$level" ] || go=$go+$level
 
 # The fetch never forces: main only moves forward, and a tag never moves. A
 # repository where either happened stops the run here. A repository that
@@ -271,7 +309,8 @@ for tag in $(git -C "$repo" tag --list 'v*' --merged refs/heads/main |
   break
 done
 # With no newer release, a Go package that changed means the standard
-# library did: the running release is built again with it.
+# library did: the running release is built again with it. A processor
+# of another level than the release was built for does the same.
 if [ -z "$target" ] && [ -n "$running" ] && [ "${running##*-}" != "$go" ]; then
   if failed_before "$running_tag" "$go"; then
     note "$running_tag built with $go failed here before and is not tried again"
@@ -317,7 +356,7 @@ else
   started=$(date +%s)
   su -s /bin/sh visitor-build -c "cd $work/src && exec env -i HOME=$work/home PATH=/usr/bin:/bin \
     CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=vendor \
-    GOCACHE=$work/cache GOPATH=$work/go \
+    GOCACHE=$work/cache GOPATH=$work/go ${level:+GOAMD64=$level} \
     go build -v -trimpath -ldflags '-s -w -X main.version=$target -X main.commit=$commit' \
     -o $work/out/visitor ./cmd/visitor"
   note "built $name in $(($(date +%s) - started)) seconds"
