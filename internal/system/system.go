@@ -649,11 +649,16 @@ func (d *Desk) Progress(now time.Time) Progress {
 	return p
 }
 
-// UpdateNotes returns what the last update run left, line by line.
-func (d *Desk) UpdateNotes() []string {
+// UpdateNotes returns what the last update run left, line by line. No file
+// means that no run has finished yet. An error is a file that cannot be
+// read, which is not what a healthy update leaves.
+func (d *Desk) UpdateNotes() ([]string, error) {
 	text, err := d.answer(UpdateFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var lines []string
 	for line := range strings.Lines(string(text)) {
@@ -661,5 +666,5 @@ func (d *Desk) UpdateNotes() []string {
 			lines = append(lines, line)
 		}
 	}
-	return lines
+	return lines, nil
 }

@@ -53,7 +53,7 @@ func (s *safeBuilder) String() string {
 // folder: it serves, reports the update's outcome, and shuts down cleanly.
 func TestRun(t *testing.T) {
 	dir := t.TempDir()
-	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, status: filepath.Join(dir, "update", "status"), passwords: auth.Passwords{Rounds: 1000}}
+	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, answers: filepath.Join(dir, "update"), passwords: auth.Passwords{Rounds: 1000}}
 	// A socket left by a run that did not end cleanly is no obstacle.
 	if err := os.WriteFile(p.socket, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestRun(t *testing.T) {
 // never overwritten by it.
 func TestRunTakesTheSettingsFileOnceAndStartsWithoutIt(t *testing.T) {
 	dir := t.TempDir()
-	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, status: filepath.Join(dir, "status"), passwords: auth.Passwords{Rounds: 1000}}
+	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, answers: dir, passwords: auth.Passwords{Rounds: 1000}}
 	start := func(values map[string]string) string {
 		t.Helper()
 		logs := &safeBuilder{}
@@ -245,51 +245,12 @@ func TestRunTakesTheSettingsFileOnceAndStartsWithoutIt(t *testing.T) {
 	}
 }
 
-func TestUpdateStatus(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status")
-	tests := []struct {
-		body             string
-		failed, expiring bool
-	}{
-		{"ok\nv1.2.3 deployed 2026-12-10T03:14:00Z\n", false, false},
-		{"update_failed\nthe build of v1.2.4 failed\n", true, false},
-		{"certificate_expiring\n", false, true},
-		{"update_failed\r\ncertificate_expiring\r\n", true, true},
-		{"the word update_failed inside a note is no alert\n", false, false},
-		{"", false, false},
-	}
-	if failed, expiring, err := updateStatus(path); failed || expiring || err != nil {
-		t.Errorf("no file: %v %v %v", failed, expiring, err)
-	}
-	for _, tt := range tests {
-		if err := os.WriteFile(path, []byte(tt.body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if failed, expiring, err := updateStatus(path); failed != tt.failed || expiring != tt.expiring || err != nil {
-			t.Errorf("%q: %v %v %v", tt.body, failed, expiring, err)
-		}
-	}
-	// A status file that is a link out of its folder is not followed.
-	outside := filepath.Join(t.TempDir(), "elsewhere")
-	if err := os.WriteFile(outside, []byte("ok\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	os.Remove(path)
-	if err := os.Symlink(outside, path); err != nil {
-		t.Fatal(err)
-	}
-	if failed, _, err := updateStatus(path); !failed || err == nil {
-		t.Errorf("a link out of the folder: failed %v, %v", failed, err)
-	}
-}
-
 // A restore or a reset that an admin staged is put in place by the next
 // start, before anything is served, and the log names the admin and both
 // heads.
 func TestRunReplacesTheDatabaseAtStartup(t *testing.T) {
 	dir := t.TempDir()
-	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, status: filepath.Join(dir, "status")}
+	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, answers: dir}
 	ctx := t.Context()
 	db, err := store.Open(ctx, filepath.Join(dir, "visitor.db"))
 	if err != nil {
@@ -363,7 +324,7 @@ func TestRunReplacesTheDatabaseAtStartup(t *testing.T) {
 // starting: it serves, and says that the record failed its check.
 func TestRunStartsOnARecordThatCannotBeRead(t *testing.T) {
 	dir := t.TempDir()
-	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, status: filepath.Join(dir, "status"), passwords: auth.Passwords{Rounds: 1000}}
+	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, answers: dir, passwords: auth.Passwords{Rounds: 1000}}
 	ctx := t.Context()
 	db, err := store.Open(ctx, filepath.Join(dir, "visitor.db"))
 	if err != nil {

@@ -48,7 +48,6 @@ func TestImportDirection(t *testing.T) {
 	allowed := map[string][]string{
 		"visit":       {},
 		"web":         {},
-		"config":      {},
 		"backup":      {},
 		"auth":        {"internal/certs"},
 		"certs":       {},

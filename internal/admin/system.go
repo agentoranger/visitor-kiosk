@@ -413,9 +413,11 @@ func (h *Handler) updatesData(updates system.Updates) updatesPage {
 	if named, err := time.LoadLocation(status.Zone); err == nil && status.Zone != "" && status.Zone != "Local" {
 		zone = named
 	}
+	// Notes that cannot be read raise the update's alert, and the page shows none.
+	notes, _ := h.system.UpdateNotes()
 	page := updatesPage{
 		Version: h.version, Updates: updates, Days: choices(system.Days, updates.Days), Zone: zone.String(),
-		Notes: h.system.UpdateNotes(), Answer: h.answer(),
+		Notes: notes, Answer: h.answer(),
 	}
 	for value := range 24 {
 		page.Hours = append(page.Hours, hour{Value: value, Label: time.Date(2000, 1, 1, value, 0, 0, 0, time.UTC).Format("3:04 PM"), On: value == updates.Hour})

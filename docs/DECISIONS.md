@@ -79,6 +79,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 
 ### The container and root's run
 
+- **The fixed paths have no package of their own.** `internal/system` and `internal/apply` name the socket, the data directory and the folder of root's answers for root's run, and the service takes them from there. A package that spelled them a second time could only drift from the first. The update run's outcome has one reader for the same reason: the desk, which the scheduler asks for the alerts and the Updates page for the notes.
 - **Root's run is this binary, as `visitor system`.** A shell script with `case` patterns and `openssl` was the alternative: the checks in Go are the ones the page ran, and the unit tests cover them.
 - **No free text reaches the web server.** "An Administrator can change anything" and "safely" pull apart exactly at a box that takes configuration text, so there is none. Caddy's admin endpoint stays off for the same reason.
 - **Root reads what the service hands over as PEM alone, without waiting, and gives up in the end.** A PKCS #12 file names its own count of rounds, and a pipe never ends: either would let a taken-over service hold the update lock for good. A run gets four minutes and a failed change one more to put back what there was. The process ends itself half a minute past the latest moment that can take, so the limit never falls on a run that is putting things back.

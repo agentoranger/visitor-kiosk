@@ -554,7 +554,6 @@ internal/sched/         the in-process scheduler
 internal/web/           middleware: headers, limits, logging, sessions; the theme and the stylesheets it is served with
 internal/settings/      what an Administrator set: read from the store, validated, held for every request, changed in one place
 internal/media/         the logo and the background an Administrator uploads: checked for what they are, kept as files, served as images
-internal/config/        the paths, which are not settings
 web/                    the frontend, embedded: web.go names the three folders below and draws an icon
 web/static/             hand-written CSS and JavaScript
 web/icons/              the icon library: one sprite and its list
@@ -585,7 +584,7 @@ Code standards (**must**):
 - Shell scripts are POSIX `sh`, pass `shellcheck`, and start with `set -eu`.
 - No em dashes or en dashes anywhere: code, comments, templates, guest-facing text, or documentation.
 - Dependency direction:
-  - `visit`, `web`, `config`, `notify`, `sched`, `backup`, `certs`, `media`, `oidctest`, `ldaptest` and `browsertest` import nothing internal.
+  - `visit`, `web`, `notify`, `sched`, `backup`, `certs`, `media`, `oidctest`, `ldaptest` and `browsertest` import nothing internal.
   - `store` imports `visit`. `settings` imports `store`, `web` and `media`. `auth` and `system` import `certs`, and `apply` imports `system` and `certs`.
   - `kiosk` and `admin` use the types of `store`, and hold the store itself through a small interface that each declares, which lists everything that package can do to the record. They never import each other.
   - `cmd/visitor` is the only place that wires concrete types together.

@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -16,16 +15,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
+	// Alpine installs no time zone database, and a static binary that cannot
+	// load a site's zone cannot find its midnight: the binary carries its own.
+	_ "time/tzdata"
 
 	"github.com/agentoranger/visitor-kiosk/internal/admin"
 	"github.com/agentoranger/visitor-kiosk/internal/apply"
 	"github.com/agentoranger/visitor-kiosk/internal/auth"
 	"github.com/agentoranger/visitor-kiosk/internal/backup"
-	"github.com/agentoranger/visitor-kiosk/internal/config"
 	"github.com/agentoranger/visitor-kiosk/internal/kiosk"
 	"github.com/agentoranger/visitor-kiosk/internal/media"
 	"github.com/agentoranger/visitor-kiosk/internal/notify"
@@ -97,9 +98,9 @@ func main() {
 	// From the first signal on, a second one ends the process at once.
 	context.AfterFunc(ctx, stop)
 	err := run(ctx, logger, os.Getenv, build, paths{
-		socket: config.Socket,
-		data:   config.DataDir,
-		status: config.UpdateStatus,
+		socket:  system.Socket,
+		data:    apply.Production.Data,
+		answers: apply.Production.Answers,
 	})
 	stop()
 	if err != nil {
@@ -111,9 +112,9 @@ func main() {
 // paths are where the service lives. They are fixed in production; the
 // tests put them in a temporary folder.
 type paths struct {
-	socket string // the Unix socket Caddy reaches the service on
-	data   string // the data directory, which holds the database
-	status string // the file the update run leaves its outcome in
+	socket  string // the Unix socket Caddy reaches the service on
+	data    string // the data directory, which holds the database
+	answers string // the folder of root's answers and the update run's outcome
 	// passwords hashes the local accounts' passwords. The zero value does
 	// the full work; the tests do less.
 	passwords auth.Passwords
@@ -236,7 +237,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 	// What an Administrator asks of the container goes through a folder of
 	// the data directory, and root's answers come back beside the update
 	// run's own.
-	desk, err := system.Open(root, filepath.Dir(p.status))
+	desk, err := system.Open(root, p.answers)
 	if err != nil {
 		return err
 	}
@@ -313,7 +314,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 
 	var work sync.WaitGroup
 	work.Go(func() {
-		sched.Run(ctx, logger, time.Minute, jobs(logger, live, db, backups, alerts, p, adminRoutes.ReadDirectory)...)
+		sched.Run(ctx, logger, time.Minute, jobs(logger, live, db, backups, alerts, desk, adminRoutes.ReadDirectory)...)
 	})
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
@@ -345,7 +346,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 
 // jobs is everything the scheduler runs. Each brings its state up to now and
 // is safe to run twice, so all of them run at startup and at every tick.
-func jobs(logger *slog.Logger, live *settings.Live, db *store.Store, backups *backup.Service, alerts *web.Alerts, p paths,
+func jobs(logger *slog.Logger, live *settings.Live, db *store.Store, backups *backup.Service, alerts *web.Alerts, desk *system.Desk,
 	readDirectory func(context.Context) (admin.Directory, error)) []sched.Job {
 	var logged time.Time    // when the head of the chain last went to the log
 	var directory time.Time // when Active Directory is read next
@@ -408,9 +409,11 @@ func jobs(logger *slog.Logger, live *settings.Live, db *store.Store, backups *ba
 			return err
 		}},
 		{Name: "read the outcome of the last update run", Run: func(context.Context, time.Time) error {
-			failed, expiring, err := updateStatus(p.status)
-			alerts.Set(web.UpdateFailed, failed)
-			alerts.Set(web.CertificateExpiring, expiring)
+			// One alert code to a line, for the two alerts that run can raise. A
+			// status that cannot be read is not a healthy update.
+			notes, err := desk.UpdateNotes()
+			alerts.Set(web.UpdateFailed, err != nil || slices.Contains(notes, web.UpdateFailed))
+			alerts.Set(web.CertificateExpiring, slices.Contains(notes, web.CertificateExpiring))
 			return err
 		}},
 		// The alert follows the last backup, scheduled or by hand: a failure
@@ -483,34 +486,4 @@ func firstUser(ctx context.Context, logger *slog.Logger, root *os.Root, db *stor
 			slog.String("account", auth.DefaultUser))
 	}
 	return err
-}
-
-// updateStatus reads the file the update run leaves its outcome in:
-// one alert code to a line, for the two alerts that run can raise, and
-// anything else is a note for whoever reads the file. No file means no run
-// has finished yet, which is no alert.
-func updateStatus(path string) (failed, expiring bool, err error) {
-	// Opened inside its folder, so that a link in the path leads nowhere else.
-	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, false, nil
-	}
-	if err != nil {
-		// A status that cannot be read is not a healthy update.
-		return true, false, err
-	}
-	defer file.Close()
-	body, err := io.ReadAll(io.LimitReader(file, 64<<10))
-	if err != nil {
-		return true, false, err
-	}
-	for line := range strings.Lines(string(body)) {
-		switch strings.TrimSpace(line) {
-		case web.UpdateFailed:
-			failed = true
-		case web.CertificateExpiring:
-			expiring = true
-		}
-	}
-	return failed, expiring, nil
 }

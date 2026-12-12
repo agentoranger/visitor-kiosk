@@ -2,6 +2,7 @@ package system
 
 import (
 	"crypto"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,8 +162,11 @@ func TestTheServicesSide(t *testing.T) {
 	if request := desk.Request(); request.Serial != 0 || request.Web.TLS12 || !request.Updates.Automatic || desk.Waiting() {
 		t.Errorf("before anything: %+v", request)
 	}
-	if leaf, _ := desk.Served(); leaf != nil || desk.Status().Serial != 0 || desk.UpdateNotes() != nil {
+	if leaf, _ := desk.Served(); leaf != nil || desk.Status().Serial != 0 {
 		t.Error("answers before root gave any")
+	}
+	if notes, err := desk.UpdateNotes(); notes != nil || err != nil {
+		t.Errorf("the update's notes before any run: %q, %v", notes, err)
 	}
 
 	web := Defaults().Web
@@ -260,8 +264,20 @@ func TestTheServicesSide(t *testing.T) {
 	if leaf, chain := desk.Served(); leaf == nil || !leaf.Equal(bundle.Leaf) || len(chain) != 0 {
 		t.Error("the served certificate")
 	}
-	if notes := desk.UpdateNotes(); len(notes) != 3 || notes[2] != "v0.4.0 is running" {
-		t.Errorf("the update's notes: %q", notes)
+	if notes, err := desk.UpdateNotes(); err != nil || len(notes) != 3 || notes[2] != "v0.4.0 is running" {
+		t.Errorf("the update's notes: %q, %v", notes, err)
+	}
+	// Notes that are a link out of the folder are not followed, and are no
+	// notes: whoever asks hears that they could not be read.
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(outside, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(filepath.Join(answers, UpdateFile)), os.Symlink(outside, filepath.Join(answers, UpdateFile))); err != nil {
+		t.Fatal(err)
+	}
+	if notes, err := desk.UpdateNotes(); err == nil || notes != nil {
+		t.Errorf("notes that are a link out of the folder: %q, %v", notes, err)
 	}
 }
 
