@@ -6,9 +6,11 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -139,6 +141,34 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 		n.mu.Unlock()
 		logger.LogAttrs(r.Context(), level, "request", attrs...)
 	})
+}
+
+// Pages writes HTML pages whole: a page is rendered into a buffer, and the
+// client gets it only when the rendering finished. The buffers are used
+// again: a page of 500 rows otherwise grows a new one from nothing, which
+// was a quarter of everything such a page allocates.
+type Pages struct{ buffers sync.Pool }
+
+// Write renders a page and answers with it and the status code. When the
+// rendering fails it writes nothing and returns the error, for the caller
+// to answer.
+func (p *Pages) Write(w http.ResponseWriter, code int, render func(io.Writer) error) error {
+	out, ok := p.buffers.Get().(*bytes.Buffer)
+	if !ok {
+		out = new(bytes.Buffer)
+	}
+	defer func() {
+		out.Reset()
+		p.buffers.Put(out)
+	}()
+	if err := render(out); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	// The writer's own error is the client's connection, which is gone.
+	_, _ = out.WriteTo(w)
+	return nil
 }
 
 // JSON answers with a JSON body.

@@ -97,6 +97,7 @@ type Handler struct {
 	version     string
 	static      string
 	templates   *template.Template
+	pages       web.Pages
 	checkIns    *web.Limiter
 	enrollments *web.Limiter
 }

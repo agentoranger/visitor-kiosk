@@ -460,7 +460,8 @@ type Visit struct {
 	State      State
 	// Ended is when the visit was checked out or closed; zero while open.
 	Ended time.Time
-	// Detail is empty, but for the visit id, once the visit is purged.
+	// Detail is empty, but for the visit id, once the visit is purged. It
+	// never holds the salt, which only Verify needs.
 	Detail visit.Detail
 	Purged bool
 }
@@ -478,7 +479,7 @@ type Filter struct {
 }
 
 const visitColumns = `c.visit_id, c.site, c.kiosk_id, c.nda_version_id, c.at, l.type, l.at,
-	d.visit_id IS NULL, d.salt, d.name, d.company, d.email, d.host, d.purpose, d.us_person`
+	d.visit_id IS NULL, d.name, d.company, d.email, d.host, d.purpose, d.us_person`
 
 const visitFrom = ` FROM event c
 	LEFT JOIN visitor_detail d ON d.visit_id = c.visit_id
@@ -487,15 +488,14 @@ const visitFrom = ` FROM event c
 
 func scanVisit(row scanner) (Visit, error) {
 	var (
-		v                                Visit
-		kioskID, ndaVersion, us          sql.NullInt64
-		checkedIn, latestType, latestAt  string
-		salt, name, company, email, host sql.NullString
-		purpose                          sql.NullString
-		err                              error
+		v                                   Visit
+		kioskID, ndaVersion, us             sql.NullInt64
+		checkedIn, latestType, latestAt     string
+		name, company, email, host, purpose sql.NullString
+		err                                 error
 	)
 	if err := row.Scan(&v.ID, &v.Site, &kioskID, &ndaVersion, &checkedIn, &latestType, &latestAt,
-		&v.Purged, &salt, &name, &company, &email, &host, &purpose, &us); err != nil {
+		&v.Purged, &name, &company, &email, &host, &purpose, &us); err != nil {
 		return Visit{}, err
 	}
 	v.KioskID = kioskID.Int64
@@ -526,11 +526,6 @@ func scanVisit(row scanner) (Visit, error) {
 		Host:     nullText(host),
 		Purpose:  nullText(purpose),
 		USPerson: us.Int64 == 1,
-	}
-	if salt.Valid {
-		if v.Detail.Salt, err = hex.DecodeString(salt.String); err != nil {
-			return Visit{}, fmt.Errorf("visit %s: salt: %w", v.ID, err)
-		}
 	}
 	return v, nil
 }

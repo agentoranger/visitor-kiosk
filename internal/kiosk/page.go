@@ -1,8 +1,8 @@
 package kiosk
 
 import (
-	"bytes"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/agentoranger/visitor-kiosk/internal/media"
@@ -59,14 +59,12 @@ var enrollMessages = map[string]string{
 
 // render writes a whole page or, when the template fails, none of it.
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, name string, data any) {
-	var page bytes.Buffer
-	if err := h.templates.ExecuteTemplate(&page, name, data); err != nil {
+	err := h.pages.Write(w, http.StatusOK, func(out io.Writer) error {
+		return h.templates.ExecuteTemplate(out, name, data)
+	})
+	if err != nil {
 		broken(w, r, err)
-		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	// The writer's own error is the client's connection, which is gone.
-	_, _ = page.WriteTo(w)
 }
 
 // page answers GET /: the kiosk page on an enrolled tablet once an NDA text

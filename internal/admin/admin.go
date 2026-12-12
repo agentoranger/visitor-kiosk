@@ -9,7 +9,6 @@
 package admin
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -138,6 +137,7 @@ type Handler struct {
 	templates map[string]*template.Template
 	info      map[string]page
 	nav       []navGroup
+	pages     web.Pages
 }
 
 // New returns the staff routes.
@@ -407,16 +407,13 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request, code int, name, t
 			v.Alerts = append(v.Alerts, alertWords[alert])
 		}
 	}
-	var out bytes.Buffer
-	if err := h.templates[name].ExecuteTemplate(&out, "layout", v); err != nil {
+	err := h.pages.Write(w, code, func(out io.Writer) error {
+		return h.templates[name].ExecuteTemplate(out, "layout", v)
+	})
+	if err != nil {
 		web.Note(r.Context(), slog.String("error", err.Error()))
 		http.Error(w, "The page could not be shown.", http.StatusInternalServerError)
-		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(code)
-	// The writer's own error is the client's connection, which is gone.
-	_, _ = out.WriteTo(w)
 }
 
 // message is the page for everything that is one statement: signed out, not

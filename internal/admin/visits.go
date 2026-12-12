@@ -134,6 +134,7 @@ func (h *Handler) visits(w http.ResponseWriter, r *http.Request, user store.User
 	if len(list) > shown {
 		list, page.More = list[:shown], true
 	}
+	page.Rows = make([]visitRow, 0, len(list))
 	for _, v := range list {
 		page.Rows = append(page.Rows, h.visitRow(v))
 	}
