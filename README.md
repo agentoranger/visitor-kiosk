@@ -47,7 +47,7 @@ A release is a version tag on `main`. Each kiosk looks for one every day after 0
 
 A kiosk follows the repository it was cloned from. To run your own copy, clone that copy in step 2. For a private copy, see "A private repository" in [deploy/README.md](deploy/README.md).
 
-## Working on it
+## Development
 
 The workstation needs only git and a POSIX shell. Everything is built and tested in a lab, on a Proxmox host named in a `.env.lab` file that is never committed.
 
