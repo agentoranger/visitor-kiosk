@@ -38,17 +38,5 @@ func (s *Store) Suggestions(ctx context.Context, site string) ([]string, error) 
 		SELECT u.name FROM user u JOIN user_site a ON a.user_id = u.id
 		WHERE a.site = ?1 AND u.role = ?2 AND u.disabled = 0
 		ORDER BY 1 COLLATE NOCASE LIMIT ?3`, site, RoleHost, MaxSuggested)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		names = append(names, name)
-	}
-	return names, rows.Err()
+	return collect(rows, err, scanText)
 }

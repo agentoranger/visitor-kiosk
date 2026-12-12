@@ -24,19 +24,15 @@ var ErrInUse = errors.New("in use")
 // Sites returns the sites in the order they were added.
 func (s *Store) Sites(ctx context.Context) ([]Site, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT code, name, zone FROM site ORDER BY position, code`)
+	list, err := collect(rows, err, func(row scanner) (Site, error) {
+		var site Site
+		err := row.Scan(&site.Code, &site.Name, &site.Zone)
+		return site, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("sites: %w", err)
 	}
-	defer rows.Close()
-	var list []Site
-	for rows.Next() {
-		var site Site
-		if err := rows.Scan(&site.Code, &site.Name, &site.Zone); err != nil {
-			return nil, fmt.Errorf("sites: %w", err)
-		}
-		list = append(list, site)
-	}
-	return list, rows.Err()
+	return list, nil
 }
 
 // PutSite adds a site after the ones there are, or gives the site of that
@@ -60,41 +56,39 @@ func (s *Store) PutSite(ctx context.Context, site Site) error {
 // the sites there are, so it would stay open for good. A site that a tablet
 // is still registered at is ErrInUse: the tablet is revoked first.
 func (s *Store) RemoveSite(ctx context.Context, code string, now time.Time) error {
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("remove site: %w", err)
-	}
-	defer tx.Rollback()
-	var tablets int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM kiosk WHERE site = ? AND revoked_at IS NULL`, code).Scan(&tablets); err != nil {
-		return fmt.Errorf("remove site: %w", err)
-	}
-	if tablets > 0 {
-		return ErrInUse
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM site WHERE code = ?`, code)
-	if err != nil {
-		return fmt.Errorf("remove site: %w", err)
-	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	for _, table := range []string{"user_site", "expected_guest", "directory_person"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE site = ?`, code); err != nil {
-			return fmt.Errorf("remove site: %w", err)
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var tablets int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM kiosk WHERE site = ? AND revoked_at IS NULL`, code).Scan(&tablets); err != nil {
+			return err
 		}
-	}
-	// Every time a row holds is before the year 9999.
-	open, err := queryIDs(ctx, tx, openBefore, code, "9999")
-	if err != nil {
-		return fmt.Errorf("remove site: %w", err)
-	}
-	for _, id := range open {
-		if _, err := appendEvent(ctx, tx, visit.Event{VisitID: id, Type: visit.AutoClose, Site: code, At: now}); err != nil {
-			return fmt.Errorf("remove site: %w", err)
+		if tablets > 0 {
+			return ErrInUse
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		result, err := tx.ExecContext(ctx, `DELETE FROM site WHERE code = ?`, code)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		for _, table := range []string{"user_site", "expected_guest", "directory_person"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE site = ?`, code); err != nil {
+				return err
+			}
+		}
+		// Every time a row holds is before the year 9999.
+		open, err := queryIDs(ctx, tx, openBefore, code, "9999")
+		if err != nil {
+			return err
+		}
+		for _, id := range open {
+			if _, err := appendEvent(ctx, tx, visit.Event{VisitID: id, Type: visit.AutoClose, Site: code, At: now}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("remove site: %w", err)
 	}
 	return nil
@@ -125,24 +119,23 @@ func readSettings(ctx context.Context, db *sql.DB) (map[string]string, error) {
 // PutSettings stores the given settings, all of them or none. An empty
 // value removes the setting: it is undecided again.
 func (s *Store) PutSettings(ctx context.Context, settings map[string]string) error {
-	tx, err := s.write.BeginTx(ctx, nil)
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		for key, value := range settings {
+			var err error
+			if value == "" {
+				_, err = tx.ExecContext(ctx, `DELETE FROM setting WHERE key = ?`, key)
+			} else {
+				_, err = tx.ExecContext(ctx, `
+					INSERT INTO setting (key, value) VALUES (?, ?)
+					ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("put settings: %w", err)
-	}
-	defer tx.Rollback()
-	for key, value := range settings {
-		if value == "" {
-			_, err = tx.ExecContext(ctx, `DELETE FROM setting WHERE key = ?`, key)
-		} else {
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO setting (key, value) VALUES (?, ?)
-				ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
-		}
-		if err != nil {
-			return fmt.Errorf("put settings: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("put settings: %w", err)
 	}
 	return nil

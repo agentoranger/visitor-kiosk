@@ -114,6 +114,10 @@ type OpenVisit struct {
 // not the purge, which says nothing about whether the guest left.
 const latestEvent = `(SELECT MAX(x.seq) FROM event x WHERE x.visit_id = c.visit_id AND x.type <> 'purge')`
 
+// isOpen is the condition of a visit whose latest event l leaves it open,
+// as EventType.Opens says it of an event.
+const isOpen = `l.type IN ('check_in', 'check_out_undone')`
+
 // OpenVisits lists the visits that were checked in at the site since the
 // given time (the site's midnight) and are still open, the newest first.
 func (s *Store) OpenVisits(ctx context.Context, site string, since time.Time) ([]OpenVisit, error) {
@@ -121,27 +125,18 @@ func (s *Store) OpenVisits(ctx context.Context, site string, since time.Time) ([
 		FROM event c
 		JOIN visitor_detail d ON d.visit_id = c.visit_id
 		JOIN event l ON l.seq = `+latestEvent+`
-		WHERE c.type = 'check_in' AND c.site = ? AND c.at >= ?
-		  AND l.type IN ('check_in', 'check_out_undone')
+		WHERE c.type = 'check_in' AND c.site = ? AND c.at >= ? AND `+isOpen+`
 		ORDER BY c.seq DESC`, site, formatTime(since))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []OpenVisit
-	for rows.Next() {
+	return collect(rows, err, func(row scanner) (OpenVisit, error) {
 		var v OpenVisit
 		var name, at string
-		if err := rows.Scan(&v.ID, &name, &at); err != nil {
-			return nil, err
+		if err := row.Scan(&v.ID, &name, &at); err != nil {
+			return v, err
 		}
 		v.First, v.Initial = visit.Label(name)
-		if v.At, err = parseTime(at); err != nil {
-			return nil, err
-		}
-		list = append(list, v)
-	}
-	return list, rows.Err()
+		v.At, err = parseTime(at)
+		return v, err
+	})
 }
 
 // latestIn reads a visit's check-in and its newest event that is not a
@@ -239,7 +234,7 @@ func (s *Store) Today(ctx context.Context, site string, since time.Time, day str
 	err := s.read.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM event c WHERE c.type = 'check_in' AND c.site = ?1 AND c.at >= ?2),
 		(SELECT COUNT(*) FROM event c JOIN event l ON l.seq = `+latestEvent+`
-			WHERE c.type = 'check_in' AND c.site = ?1 AND c.at >= ?2 AND l.type IN ('check_in', 'check_out_undone')),
+			WHERE c.type = 'check_in' AND c.site = ?1 AND c.at >= ?2 AND `+isOpen+`),
 		(SELECT COUNT(*) FROM expected_guest WHERE site = ?1 AND day = ?3)`,
 		site, formatTime(since), day).Scan(&d.Visits, &d.Open, &d.Expected)
 	return d, err
@@ -249,8 +244,7 @@ func (s *Store) Today(ctx context.Context, site string, since time.Time, day str
 // before a time and is still open.
 const stillOpen = `
 	JOIN event l ON l.seq = ` + latestEvent + `
-	WHERE c.type = 'check_in' AND c.site = ? AND c.at < ?
-	  AND l.type IN ('check_in', 'check_out_undone')`
+	WHERE c.type = 'check_in' AND c.site = ? AND c.at < ? AND ` + isOpen
 
 // openBefore looks through all of a site's visits, and openSince through
 // the visits an event was written for after a given one: it starts from
@@ -351,22 +345,14 @@ func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
 	}
 	if err == nil {
 		err = s.tx(ctx, func(tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, purgeDue, formatTime(before))
-			if err != nil {
-				return err
-			}
 			type due struct{ id, site string }
-			var list []due
-			for rows.Next() {
+			rows, err := tx.QueryContext(ctx, purgeDue, formatTime(before))
+			list, err := collect(rows, err, func(row scanner) (due, error) {
 				var v due
-				if err := rows.Scan(&v.id, &v.site); err != nil {
-					rows.Close()
-					return err
-				}
-				list = append(list, v)
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
+				err := row.Scan(&v.id, &v.site)
+				return v, err
+			})
+			if err != nil {
 				return err
 			}
 			for _, v := range list {
@@ -401,19 +387,7 @@ func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
 
 func queryIDs(ctx context.Context, tx queryer, query string, args ...any) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return collect(rows, err, scanText)
 }
 
 // State is where a visit stands, as the admin pages and the export show it.
@@ -582,16 +556,6 @@ func (s *Store) Record(ctx context.Context, id string) (Record, error) {
 		return r, err
 	}
 	rows, err := s.read.QueryContext(ctx, `SELECT `+eventColumns+` FROM event WHERE visit_id = ? ORDER BY seq`, id)
-	if err != nil {
-		return r, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		ev, err := scanEvent(rows)
-		if err != nil {
-			return r, err
-		}
-		r.Events = append(r.Events, ev)
-	}
-	return r, rows.Err()
+	r.Events, err = collect(rows, err, scanEvent)
+	return r, err
 }

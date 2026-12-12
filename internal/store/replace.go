@@ -326,19 +326,11 @@ type tablet struct {
 func (s *Store) tablets(ctx context.Context) ([]tablet, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT id, site, label, created_at, code_hash, code_expires_at,
 		token_hash, enrolled_at, revoked_at FROM kiosk ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []tablet
-	for rows.Next() {
+	return collect(rows, err, func(row scanner) (tablet, error) {
 		var t tablet
-		if err := rows.Scan(&t.id, &t.site, &t.label, &t.created, &t.codeHash, &t.codeExpires, &t.tokenHash, &t.enrolled, &t.revoked); err != nil {
-			return nil, err
-		}
-		list = append(list, t)
-	}
-	return list, rows.Err()
+		err := row.Scan(&t.id, &t.site, &t.label, &t.created, &t.codeHash, &t.codeExpires, &t.tokenHash, &t.enrolled, &t.revoked)
+		return t, err
+	})
 }
 
 // keepTablets brings the installation's tablets into a restored database:

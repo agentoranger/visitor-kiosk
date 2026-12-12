@@ -160,16 +160,8 @@ func (s *Store) Database(ctx context.Context) (Facts, error) {
 		f.CacheKB = cache * f.PageSize / 1024
 	}
 	rows, err := s.write.QueryContext(ctx, "PRAGMA compile_options")
-	if err != nil {
+	if f.Options, err = collect(rows, err, scanText); err != nil {
 		return f, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var option string
-		if err := rows.Scan(&option); err != nil {
-			return f, err
-		}
-		f.Options = append(f.Options, option)
 	}
 	base := filepath.Base(s.path)
 	if info, err := s.dir.Stat(base); err == nil {
@@ -221,19 +213,8 @@ func (s *Store) Maintain(ctx context.Context, action string) (string, error) {
 		return "SQLite looked at its tables and refreshed what its query planner needed.", nil
 	case Check:
 		rows, err := s.write.QueryContext(ctx, "PRAGMA integrity_check(20)")
+		found, err := collect(rows, err, scanText)
 		if err != nil {
-			return "", err
-		}
-		defer rows.Close()
-		var found []string
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				return "", err
-			}
-			found = append(found, line)
-		}
-		if err := rows.Err(); err != nil {
 			return "", err
 		}
 		if len(found) == 1 && found[0] == "ok" {
