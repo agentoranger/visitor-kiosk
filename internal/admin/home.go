@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/agentoranger/visitor-kiosk/internal/store"
 )
@@ -41,8 +40,7 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request, user store.User) 
 		codes = append(codes, site.Code)
 	}
 	for _, site := range sites {
-		midnight := site.Midnight(now)
-		day, err := h.store.Today(ctx, site.Code, midnight, midnight.Format(time.DateOnly))
+		day, err := h.store.Today(ctx, site.Code, site.Midnight(now), site.Day(now))
 		if err != nil {
 			h.fail(w, r, err)
 			return

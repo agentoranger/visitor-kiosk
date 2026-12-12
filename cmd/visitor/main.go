@@ -365,7 +365,7 @@ func jobs(logger *slog.Logger, live *settings.Live, db *store.Store, backups *ba
 		{Name: "remove the expected guests whose day has passed", Run: func(ctx context.Context, now time.Time) error {
 			var errs []error
 			for _, site := range live.Get().Sites {
-				removed, err := db.ExpireExpected(ctx, site.Code, site.Midnight(now).Format(time.DateOnly))
+				removed, err := db.ExpireExpected(ctx, site.Code, site.Day(now))
 				if removed > 0 {
 					logger.InfoContext(ctx, "expected guests removed after their day", slog.String("site", site.Code), slog.Int("guests", removed))
 				}

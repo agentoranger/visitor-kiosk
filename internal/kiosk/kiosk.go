@@ -147,7 +147,7 @@ func (d device) midnight(now time.Time) time.Time {
 
 // day is the site's day, as an expected guest's row names it.
 func (d device) day(now time.Time) string {
-	return now.In(d.site.Zone).Format(time.DateOnly)
+	return d.site.Day(now)
 }
 
 // device returns the enrolled kiosk a request comes from. A request without

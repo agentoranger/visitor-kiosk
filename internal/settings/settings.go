@@ -91,6 +91,13 @@ func (s Site) Midnight(now time.Time) time.Time {
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, s.Zone)
 }
 
+// Day returns the site's date at the given time, as an expected guest's row
+// names its day. It is read from the time itself and not from Midnight,
+// which lies in the day before on the day a zone's clock skips midnight.
+func (s Site) Day(now time.Time) string {
+	return now.In(s.Zone).Format(time.DateOnly)
+}
+
 // Current is the settings of one moment. It is never changed: a change
 // makes a new one.
 type Current struct {

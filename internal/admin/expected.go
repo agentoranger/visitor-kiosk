@@ -35,10 +35,10 @@ type expectedPage struct {
 	Problem string
 }
 
-// today is the day it is at a site.
-func today(site Site, now time.Time) time.Time {
-	local := now.In(site.Zone)
-	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, site.Zone)
+// days returns the first and the last day the form takes at a site: today
+// there, and aheadDays later on its calendar.
+func days(site Site, now time.Time) (first, last string) {
+	return site.Day(now), now.In(site.Zone).AddDate(0, 0, aheadDays).Format(time.DateOnly)
 }
 
 // expectedData reads the page: the expected guests of the user's sites, and
@@ -48,8 +48,7 @@ func (h *Handler) expectedData(r *http.Request, user store.User) (expectedPage, 
 	if len(page.Sites) == 0 {
 		return page, nil
 	}
-	first := today(page.Sites[0], h.now())
-	page.First, page.Last = first.Format(time.DateOnly), first.AddDate(0, 0, aheadDays).Format(time.DateOnly)
+	page.First, page.Last = days(page.Sites[0], h.now())
 	page.Form.Day = page.First
 	var sites []string
 	if !user.Administrator() {
@@ -97,9 +96,9 @@ func (h *Handler) expect(w http.ResponseWriter, r *http.Request, user store.User
 	case err != nil:
 		problem = "The form is not valid."
 	default:
-		day, err := time.ParseInLocation(time.DateOnly, form.Day, site.Zone)
-		first := today(site, h.now())
-		if err != nil || day.Before(first) || day.After(first.AddDate(0, 0, aheadDays)) {
+		// Days in this form sort as they follow each other.
+		first, last := days(site, h.now())
+		if _, err := time.Parse(time.DateOnly, form.Day); err != nil || form.Day < first || form.Day > last {
 			problem = "The day has to be from today to 90 days ahead."
 		}
 	}

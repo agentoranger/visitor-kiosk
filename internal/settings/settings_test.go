@@ -81,6 +81,19 @@ func TestAChangeIsReadBackAndToldToWhoeverAsked(t *testing.T) {
 	if got := stl.Midnight(noon).UTC(); got != time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC) {
 		t.Errorf("midnight at STL: %v", got)
 	}
+	// Its date is read from the time itself. Havana's clock goes from midnight
+	// to one on the day its summer time starts, and the day is still that day.
+	havana, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipped := Site{Code: "HAV", Zone: havana}
+	if got := skipped.Day(time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)); got != "2026-03-08" {
+		t.Errorf("the day at a site whose clock skipped midnight: %s", got)
+	}
+	if got := stl.Day(noon); got != "2026-12-10" {
+		t.Errorf("the day at STL: %s", got)
+	}
 
 	// The name of the stylesheets changes with what a page shows, and with
 	// nothing else.
