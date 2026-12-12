@@ -250,7 +250,7 @@ func TestRunTakesTheSettingsFileOnceAndStartsWithoutIt(t *testing.T) {
 // heads.
 func TestRunReplacesTheDatabaseAtStartup(t *testing.T) {
 	dir := t.TempDir()
-	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, answers: dir}
+	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, answers: dir, passwords: auth.Passwords{Rounds: 1000}}
 	ctx := t.Context()
 	db, err := store.Open(ctx, filepath.Join(dir, "visitor.db"))
 	if err != nil {

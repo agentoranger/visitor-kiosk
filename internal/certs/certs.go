@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,7 +167,7 @@ func assemble(all found, now time.Time) (*Bundle, []string, error) {
 	// is left over was in the file and leads nowhere.
 	rest := make([]*x509.Certificate, 0, len(all.certs))
 	for _, cert := range all.certs {
-		if !cert.Equal(b.Leaf) && !containsCert(rest, cert) {
+		if !cert.Equal(b.Leaf) && !slices.ContainsFunc(rest, cert.Equal) {
 			rest = append(rest, cert)
 		}
 	}
@@ -231,7 +232,7 @@ func (b *Bundle) check(now time.Time) ([]string, error) {
 	if leaf.IsCA && !selfSigned(leaf) {
 		return nil, Problem("This is the certificate of an authority, not of a server. The key belongs to " + name(leaf) + ".")
 	}
-	if len(leaf.ExtKeyUsage) > 0 && !hasUsage(leaf, x509.ExtKeyUsageServerAuth) && !hasUsage(leaf, x509.ExtKeyUsageAny) {
+	if len(leaf.ExtKeyUsage) > 0 && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
 		return nil, Problem("The certificate was not issued for a web server: its uses do not include server authentication.")
 	}
 	if len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 {
@@ -325,7 +326,7 @@ func Authorities(text []byte, now time.Time) (clean string, list []*x509.Certifi
 		if now.After(cert.NotAfter) {
 			return "", nil, Problem("The authority's certificate " + name(cert) + " ended on " + cert.NotAfter.UTC().Format("January 2, 2006") + ".")
 		}
-		if containsCert(list, cert) {
+		if slices.ContainsFunc(list, cert.Equal) {
 			continue
 		}
 		list = append(list, cert)
@@ -478,24 +479,6 @@ func selfSigned(cert *x509.Certificate) bool {
 	// The signature is checked as such: a certificate that is no authority may
 	// still have signed itself, which CheckSignatureFrom would not accept.
 	return bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
-}
-
-func containsCert(list []*x509.Certificate, cert *x509.Certificate) bool {
-	for _, have := range list {
-		if have.Equal(cert) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasUsage(cert *x509.Certificate, usage x509.ExtKeyUsage) bool {
-	for _, have := range cert.ExtKeyUsage {
-		if have == usage {
-			return true
-		}
-	}
-	return false
 }
 
 // name is how a certificate is called in a sentence.

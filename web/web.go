@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"html/template"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 )
@@ -23,10 +22,10 @@ var Files embed.FS
 var symbol = regexp.MustCompile(`<symbol id="desk-([a-z0-9-]+)" viewBox="0 0 32 32">(.*?)</symbol>`)
 
 // icons reads the sprite once: each symbol's drawing by its name.
-var icons = sync.OnceValue(func() map[string]template.HTML {
+var icons = sync.OnceValues(func() (map[string]template.HTML, error) {
 	sprite, err := Files.ReadFile("icons/desk.svg")
 	if err != nil {
-		panic(err) // the file is part of the binary
+		return nil, err
 	}
 	// The library sets a fill's strength in a style attribute, which the
 	// pages' content security policy does not allow anywhere. The same
@@ -36,7 +35,7 @@ var icons = sync.OnceValue(func() map[string]template.HTML {
 	for _, found := range symbol.FindAllStringSubmatch(drawn, -1) {
 		set[found[1]] = template.HTML(`<svg class="icon" viewBox="0 0 32 32" aria-hidden="true" focusable="false">` + found[2] + `</svg>`)
 	}
-	return set
+	return set, nil
 })
 
 // Icon returns one icon of the library, to be written into a page as it
@@ -45,19 +44,13 @@ var icons = sync.OnceValue(func() map[string]template.HTML {
 // reader: the words beside it do. A name the library lacks is an error,
 // which stops the page that asked for it from being shown wrong.
 func Icon(name string) (template.HTML, error) {
-	icon, ok := icons()[name]
+	set, err := icons()
+	if err != nil {
+		return "", err
+	}
+	icon, ok := set[name]
 	if !ok {
 		return "", fmt.Errorf("the icon library has no %q", name)
 	}
 	return icon, nil
-}
-
-// IconNames lists the library's icons.
-func IconNames() []string {
-	names := make([]string, 0, len(icons()))
-	for name := range icons() {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
 }

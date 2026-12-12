@@ -17,8 +17,12 @@ func TestEveryIconOfTheLibrary(t *testing.T) {
 	if err := json.Unmarshal(list, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed) != 144 || len(IconNames()) != len(listed) {
-		t.Fatalf("the list names %d icons and the sprite holds %d", len(listed), len(IconNames()))
+	drawn, err := icons()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 144 || len(drawn) != len(listed) {
+		t.Fatalf("the list names %d icons and the sprite holds %d", len(listed), len(drawn))
 	}
 	for _, entry := range listed {
 		icon, err := Icon(entry.Name)
