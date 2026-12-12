@@ -2,11 +2,12 @@
 // where an admin chose: this container only, an SSH account or an SMB share.
 // Everything is off until an admin turns it on.
 //
-// It is the only package that starts another program. The copy is done by
-// the system's own scp or smbclient, each started by its fixed path with a
-// fixed list of arguments, an empty environment and a timeout, never through
-// a shell. Every value an admin entered passes an allow-list before it is
-// stored, so nothing typed on the page can become an option or a command.
+// It is the only package the service starts another program in. The copy is
+// done by the system's own scp or smbclient, each started by its fixed path
+// with a fixed list of arguments, an empty environment and a timeout, never
+// through a shell. Every value an admin entered passes an allow-list before
+// it is stored, so nothing typed on the page can become an option or a
+// command.
 //
 // Its settings, the SSH key pair, the recorded host key and the SMB
 // credentials are files in the backup folder of the data directory. They are
@@ -177,7 +178,7 @@ func Exec(ctx context.Context, dir, program string, args ...string) ([]byte, err
 	return cmd.CombinedOutput()
 }
 
-// The programs, by their paths. Nothing is ever looked for in a PATH.
+// The programs, by their whole paths, as Exec wants them.
 const (
 	scp       = "/usr/bin/scp"
 	sshKeygen = "/usr/bin/ssh-keygen"
@@ -639,8 +640,8 @@ func tail(out []byte) string {
 	return strings.ToValidUTF8(text, "?")
 }
 
-// Download takes a fresh snapshot and returns it as an open file that has no
-// name any more: it is gone once it is closed.
+// Download takes a fresh snapshot and returns it as an open file without a
+// name: it is gone once it is closed.
 func (s *Service) Download(ctx context.Context) (*os.File, error) {
 	name := path.Join(snapshots, "download-"+rand.Text()+".db")
 	if err := s.snapshot(ctx, s.abs(name)); err != nil {

@@ -2,13 +2,13 @@
 
 A visitor check-in kiosk for a lobby tablet. A guest signs in, reads and accepts the NDA, and checks out with two taps. Staff look up, export and manage visits in a browser.
 
-One static Go binary behind Caddy in an unprivileged Alpine LXC container, with SQLite and a tamper-evident, append-only visit record. The container keeps itself current: it builds each new release from this repository by itself and goes back to the one before when the new one does not answer healthy.
+One static Go binary behind Caddy in an unprivileged Alpine LXC container, with SQLite and a tamper-evident, append-only visit record. The container keeps itself current: it builds each new release from this repository and goes back to the one before when the new one does not answer healthy.
 
 ## Set up a kiosk
 
 You need a Proxmox host and a network from which the container reaches Alpine's package mirrors and `github.com` over HTTPS. Nothing else: no key, no certificate, no settings file.
 
-**1. Create the container** on the Proxmox host, from the newest Alpine template it offers: unprivileged, nesting off, 2 cores, 1 GB of memory, a 4 GB disk.
+**1. Create the container** on the Proxmox host, from the newest Alpine template it offers:
 
 ```sh
 pct create <id> <storage>:vztmpl/<alpine template> --hostname visitor \
@@ -39,7 +39,7 @@ The script installs what the kiosk needs, builds the newest release and starts i
 6. **Kiosks**: make a one-time code and type it into each tablet's browser at `https://<the kiosk's address>/`.
 7. **Backups**: they are off until you choose a destination, and every page says so.
 
-The home page lists the steps that are still open. [deploy/README.md](deploy/README.md) is the operator's reference: what to bring along for an installation that is set up before anyone signs in, where everything is, and what to do when a release failed, when nobody can sign in, and when a kiosk has to be rebuilt.
+The home page lists the steps that are still open. [deploy/README.md](deploy/README.md) is the operator's reference: what can be brought along for an installation that is complete before anyone signs in, where everything is, and what to do when a release failed, when nobody can sign in, and when a kiosk has to be rebuilt.
 
 ## Updates
 
@@ -53,10 +53,10 @@ The workstation needs only git and a POSIX shell. Everything is built and tested
 
 | Command | What it does |
 | --- | --- |
-| `sh scripts/lab/check` | The quality gate: formatting, vet, staticcheck, shellcheck, every test with the race detector, the tablet's page and the staff pages in a headless browser, the handler time budget, govulncheck, a release build. A few minutes. |
-| `sh scripts/lab/e2e` | The whole deployment in fresh containers: setup from a clone alone, a good, a broken and a stray release, sign-ins through stand-ins for Entra ID and Active Directory, a guest's visit, backups over SSH and SMB, a rebuild from a snapshot. Under half an hour. |
+| `sh scripts/lab/check` | The quality gate: formatting, the linters, every test with the race detector, both pages' scripts in a headless browser, the handler time budget, govulncheck, a release build. A few minutes. |
+| `sh scripts/lab/e2e` | The whole deployment in fresh containers, from setup to a rebuild from a snapshot, as the design's "Lab test harness" describes. About a quarter of an hour. |
 | `sh scripts/lab/show` | Leaves one kiosk running with the working tree's build and prints its address. |
-| `sh scripts/release.sh vX.Y.Z` | Asks for the release's section in [CHANGELOG.md](CHANGELOG.md), runs the first two, then tags the commit and pushes the tag. Every kiosk builds it on its next run. Nothing else makes a release. |
+| `sh scripts/release.sh vX.Y.Z` | Refuses without the release's section in [CHANGELOG.md](CHANGELOG.md), runs the first two, then tags the commit and pushes the tag. Every kiosk builds it on its next run. Nothing else makes a release. |
 
 | To | Read |
 | --- | --- |

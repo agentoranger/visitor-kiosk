@@ -194,16 +194,16 @@ const (
 	Limit    = Span + Patience + rollback + 30*time.Second
 )
 
-// Watch is root's minute. It runs once, as cron's start of it asks, and then
+// Watch is root's minute. It runs once, as cron's start of it asks, and
 // again whenever the service asks for something, until the minute is nearly
 // over and cron starts the next: what an Administrator asks for on a page
-// happens within a second or two, and nothing but a look at two files is
-// spent on the seconds in which nobody asks.
+// happens within a second or two, and the seconds in which nobody asks cost
+// a look at two files.
 //
-// span is how long it watches, and tick how often it looks. patience is the
-// time each run gets. Only one watches at a time: a start that finds another
-// still at work, which a slow change of the web server makes it, waits a
-// moment for it and then leaves the minute to it.
+// span, tick and patience are Span, Tick and Patience, or a test's. Only
+// one watches at a time: a start that finds another at work, as a slow
+// change of the web server keeps it, waits a moment for it and then leaves
+// the minute to it.
 func Watch(ctx context.Context, p Paths, tools Tools, span, tick, patience time.Duration) error {
 	only, err := os.OpenFile(p.Watch, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -287,7 +287,7 @@ func Run(ctx context.Context, p Paths, tools Tools, now time.Time) error {
 	offered := exists(data, system.Offered)
 	if _, err := os.Stat(filepath.Join(p.Web, configFile)); asked || offered || err == nil {
 		// Once the web server runs a configuration made here it always does:
-		// with no request any more, that is the defaults again.
+		// without a request, that is the defaults again.
 		//
 		// A request that failed is not tried again each minute, which would
 		// start the web server again each minute: it waits for the next change.
@@ -309,7 +309,7 @@ func Run(ctx context.Context, p Paths, tools Tools, now time.Time) error {
 	switch {
 	case first:
 		// The first run starts nothing for a day whose hour has passed: an
-		// installation does not update the minute it gets this release.
+		// installation does not update the minute this first runs on it.
 		if now.Hour() >= request.Updates.Hour {
 			st.Scheduled = today
 		}

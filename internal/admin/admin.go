@@ -352,8 +352,9 @@ type view struct {
 	// Account shows the link to the account page, which an account that
 	// signs in with a password has.
 	Account bool
-	// Held is an account that owes a change of its password: it gets no
-	// navigation, since every other page would send it back.
+	// Held is an account that owes a change of its password or a second
+	// factor: it gets no navigation, since every other page would send it
+	// back.
 	Held bool
 	// Alerts are the raised alerts, in an Administrator's words.
 	Alerts []string

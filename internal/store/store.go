@@ -46,8 +46,8 @@ type Store struct {
 	dir *os.Root
 	// staging is held while a restore or a reset is being staged.
 	staging sync.Mutex
-	// swept is how far each site was looked through for the close at
-	// midnight, so that a look that is asked every minute stays a short one.
+	// sweeping guards swept: how far each site was looked through for the
+	// close at midnight, so that a look asked every minute stays a short one.
 	sweeping sync.Mutex
 	swept    map[string]swept
 	// tuning is what the database was opened with.

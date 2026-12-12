@@ -168,9 +168,8 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 			slog.Int("problems", report.Total), slog.Any("first", report.Problems))
 	}
 
-	// What an Administrator set on the staff pages. A first start, and the
-	// first start of this release on an older installation, take what the
-	// settings file holds for whatever is not set yet.
+	// What an Administrator set on the staff pages. Where an installation has
+	// a settings file, it fills whatever is not set yet.
 	live, err := settings.Load(ctx, db, build)
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
@@ -211,7 +210,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 	}
 	alerts.Set(web.BackupFailed, backups.Failed())
 	// The address Entra ID answers to and the clock of the schedule follow
-	// the settings from now on.
+	// every change of the settings.
 	live.OnChange(func(c *settings.Current) {
 		sources.SetRedirect(c.Callback())
 		backups.SetZone(c.Zone())

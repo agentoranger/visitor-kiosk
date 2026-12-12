@@ -1,7 +1,7 @@
 // Package config holds where the service lives on a kiosk. Nothing else is
-// fixed before the service runs: what a release before this one read from a
-// settings file is now set on the staff pages and kept in the database, by
-// internal/settings. It imports nothing else of this module.
+// fixed before the service runs: the rest is set on the staff pages, and
+// internal/settings keeps most of it in the database. It imports nothing
+// else of this module.
 package config
 
 import (

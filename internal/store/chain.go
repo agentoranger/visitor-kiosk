@@ -23,7 +23,7 @@ type Head struct {
 const eventColumns = `seq, visit_id, type, site, kiosk_id, at, nda_version_id,
 	detail_digest, replaced_head, prev_hash, row_hash`
 
-// scanner is the part of *sql.Row and *sql.Rows that scanEvent needs.
+// scanner is what *sql.Row and *sql.Rows share.
 type scanner interface {
 	Scan(dest ...any) error
 }
@@ -54,8 +54,8 @@ func scanEvent(row scanner) (visit.Event, error) {
 	return ev, nil
 }
 
-// headIn reads the chain's head inside a transaction. An empty log has the
-// head zero and the genesis hash.
+// headIn reads the chain's head, from the read pool or inside a transaction.
+// An empty log has the head zero and the genesis hash.
 func headIn(ctx context.Context, q queryer) (Head, error) {
 	h := Head{Hash: visit.GenesisHash}
 	err := q.QueryRowContext(ctx, "SELECT seq, row_hash FROM event ORDER BY seq DESC LIMIT 1").Scan(&h.Seq, &h.Hash)

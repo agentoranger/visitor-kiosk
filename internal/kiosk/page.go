@@ -86,8 +86,8 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request) {
 		broken(w, r, err)
 		return
 	}
-	// Chrome keeps no cookie longer than 400 days: each load starts the 400
-	// days again, whatever page the tablet then gets.
+	// Each load starts the cookie's 400 days again, whatever page the tablet
+	// then gets.
 	web.SetCookie(w, cookieName, web.Cookie(r, cookieName), cookieLife, http.SameSiteStrictMode)
 	nda, err := h.store.CurrentNDA(r.Context())
 	switch {

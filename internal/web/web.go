@@ -36,7 +36,8 @@ func Stack(logger *slog.Logger, bodies map[string]int64, routes http.Handler) ht
 
 // headers sets the security headers. They are set here and not in Caddy, so
 // that the handler tests cover them. Every response is no-store unless its
-// handler says otherwise, which only the static files do.
+// handler says otherwise, which only the files a browser may keep do: the
+// static files, the stylesheets and the media.
 func headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

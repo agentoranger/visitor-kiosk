@@ -178,7 +178,7 @@ type Live struct {
 }
 
 // Load reads the settings. build is the build's version, which is part of
-// the stylesheets' name. A stored theme that is not valid any more gives
+// the stylesheets' name. A stored theme that this build does not take gives
 // way to the default one.
 func Load(ctx context.Context, db Store, build string) (*Live, error) {
 	l := &Live{store: db, build: build}
@@ -237,8 +237,8 @@ func (l *Live) reload(ctx context.Context) error {
 	if !web.ValidColor(c.Backdrop) {
 		c.Backdrop = defaultBackdrop
 	}
-	// An installation that has a background file and never chose shows
-	// the file, as it did before there was a choice.
+	// A background file with no stored choice is shown: an installation
+	// upgraded from a release that had no choice keeps its background.
 	switch mode := values[keyBackground]; {
 	case mode == BackgroundColor:
 		c.Background = BackgroundColor
@@ -368,7 +368,7 @@ func (l *Live) SaveGeneral(ctx context.Context, organization, address, retention
 	})
 }
 
-// DismissSetup stores that the setup checklist is no longer to be shown.
+// DismissSetup stores that an Administrator dismissed the setup checklist.
 func (l *Live) DismissSetup(ctx context.Context) error {
 	return l.change(ctx, func() error {
 		return l.store.PutSettings(ctx, map[string]string{keySetupDone: "1"})
@@ -474,11 +474,10 @@ func upper(p web.Palette) web.Palette {
 	return web.Palette{Ink: strings.ToUpper(p.Ink), Accent: strings.ToUpper(p.Accent), Surface: strings.ToUpper(p.Surface)}
 }
 
-// Seed takes the settings a release before this one read from its settings
-// file, VISITOR_BASE_URL, VISITOR_SITES and VISITOR_RETENTION_DAYS, for each
-// thing that nobody has set yet, so that an installation that is upgraded,
-// or provisioned with such a file, starts set up. It returns what it took,
-// and the values it could not take, which stop nothing.
+// Seed takes VISITOR_BASE_URL, VISITOR_SITES and VISITOR_RETENTION_DAYS from
+// the settings file provisioning may be given, each for what nobody has set
+// yet, so that an installation with such a file starts set up. It returns
+// what it took, and the values it could not take, which stop nothing.
 func (l *Live) Seed(ctx context.Context, getenv func(string) string) (took []string, errs []error) {
 	c := l.Get()
 	if raw := strings.TrimSpace(getenv("VISITOR_SITES")); raw != "" && len(c.Sites) == 0 {

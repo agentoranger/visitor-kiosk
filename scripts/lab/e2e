@@ -102,8 +102,7 @@ provision() {
 # The state a second provisioning must leave as it is: every file and link
 # of the configuration and the releases, by content, owner and mode, and the
 # two processes. The update run's status file and its output are new each
-# time, and so is the
-# answer of root's minute run.
+# time, and so is the answer of root's minute run.
 state() {
   in_kiosk 'sh -s' <<'EOF'
 find /etc /usr/local /var/lib/visitor-update \( -type f -o -type l \) \

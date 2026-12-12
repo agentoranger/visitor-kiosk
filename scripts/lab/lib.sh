@@ -146,11 +146,10 @@ lab_free_vmid() {
   die "no free VMID between $LAB_VMID_FIRST and $LAB_VMID_LAST"
 }
 
-# lab_mac VMID: the network address of a container's card, which is the
-# VMID's own and always the same: a container that is made again under a
-# VMID asks the DHCP server as the one before it did, and is given that
-# one's lease. With an address Proxmox picked at random, every container
-# ever made held a lease of its own until it ran out, and the pool with it.
+# lab_mac VMID: the network address of a container's card, always the same
+# for a VMID, so that a container made again under it is given the lease of
+# the one before. With an address Proxmox picks at random, every container
+# made would hold a lease of its own until it ran out, and the pool with it.
 # The first byte marks the address as locally administered.
 lab_mac() {
   printf '02:56:4B:00:%02X:%02X\n' $(($1 / 256)) $(($1 % 256))

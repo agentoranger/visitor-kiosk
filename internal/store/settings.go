@@ -18,7 +18,6 @@ type Site struct {
 // still needs it.
 var ErrInUse = errors.New("in use")
 
-// Sites returns the sites in their order: the order they were added in.
 // Sites returns the sites in the order they were added.
 func (s *Store) Sites(ctx context.Context) ([]Site, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT code, name, zone FROM site ORDER BY position, code`)

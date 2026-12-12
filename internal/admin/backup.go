@@ -15,9 +15,9 @@ import (
 	"github.com/agentoranger/visitor-kiosk/internal/web"
 )
 
-// The restore is the one route that takes more than a small form: a whole
-// database file. main gives it this body limit, and the route gives itself
-// the time to read it.
+// RestorePath is where a snapshot is uploaded for a restore, and MaxUpload
+// the most it holds: a whole database file. main gives the route this body
+// limit, and the route gives itself the time to read it.
 const (
 	RestorePath = "/admin/backup/restore"
 	MaxUpload   = 64 << 20

@@ -68,7 +68,6 @@ func (h *Handler) signIn(w http.ResponseWriter, r *http.Request) {
 		// check all the same, whatever the directory then takes to answer, so
 		// that the time tells nobody which names are local accounts.
 		h.passwords.Waste(password)
-		// The directory is asked, where it is on.
 		if user, why, err = h.directory(r, name, password); errors.Is(err, auth.ErrUnavailable) {
 			web.Note(ctx, slog.String("error", err.Error()))
 			page.Problem = "Active Directory did not answer. Try again in a minute. A local account signs in regardless."

@@ -43,7 +43,7 @@ const (
 	// the web server knows.
 	minRSABits = 2048
 	// Expiring is how close to its end a certificate gets before the pages
-	// say so, which is the nightly update's alert as well.
+	// say so, which is the update run's alert as well.
 	Expiring = 30 * 24 * time.Hour
 )
 
@@ -301,8 +301,8 @@ func ReadChain(text []byte) ([]*x509.Certificate, error) {
 
 // Authorities reads the certificates of authorities to trust, as an
 // Administrator pasted or uploaded them, and returns them as clean PEM.
-// Text that holds none is a problem, and so is a certificate that is no
-// authority's or that has ended.
+// Empty text returns none. Other text that holds no certificate is a
+// problem, and so is a certificate that is no authority's or that has ended.
 func Authorities(text []byte, now time.Time) (clean string, list []*x509.Certificate, err error) {
 	if len(bytes.TrimSpace(text)) == 0 {
 		return "", nil, nil

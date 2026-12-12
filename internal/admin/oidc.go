@@ -13,9 +13,9 @@ import (
 	"github.com/agentoranger/visitor-kiosk/internal/web"
 )
 
-// The two cookies of the staff pages. Both are SameSite=Lax and not Strict, because the
-// sign-in returns from the provider's site and a Strict cookie would not
-// come back with that redirect.
+// The two cookies of the staff pages. Both are SameSite=Lax and not Strict,
+// because the sign-in returns from the provider's site and a Strict cookie
+// would not come back with that redirect.
 const (
 	sessionCookie = "admin"
 	loginCookie   = "login"

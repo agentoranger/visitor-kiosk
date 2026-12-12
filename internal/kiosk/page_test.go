@@ -155,7 +155,7 @@ func TestThePagesHoldNothingInline(t *testing.T) {
 // The performance budgets that need no browser: three requests for a page
 // load (the document, one stylesheet, one module; the icon is the browser's
 // own fourth, once), under 100 KB in all before any compression with the
-// most names a page suggests, and a script of about 400 lines at most.
+// most names a page suggests, and a script of 400 lines at most.
 func TestTheKioskPageIsSmall(t *testing.T) {
 	f := setup(t)
 	// A thousand names as long as names get in a directory.

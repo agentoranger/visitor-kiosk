@@ -609,8 +609,8 @@ func TestDownload(t *testing.T) {
 	if err != nil || string(body) != "snapshot 1" {
 		t.Errorf("the download: %q, %v", body, err)
 	}
-	// The file has no name any more, and it is not a backup: it changes
-	// neither the seven files nor the last result.
+	// The file has no name, and it is not a backup: it changes neither the
+	// seven files nor the last result.
 	entries, err := os.ReadDir(filepath.Join(f.dir, "snapshots"))
 	if err != nil || len(entries) != 0 {
 		t.Errorf("the snapshots folder: %v, %v", entries, err)

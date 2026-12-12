@@ -77,8 +77,8 @@ func Group(dn string, memberOf ...string) Entry {
 type Server struct {
 	mu      sync.Mutex
 	entries []Entry
-	// binds counts the binds by the name they were made with, for a test
-	// that has to know what was sent.
+	// binds lists the name each bind was made with, for a test that has to
+	// know what was sent.
 	binds []string
 
 	listener net.Listener

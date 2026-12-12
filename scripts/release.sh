@@ -7,7 +7,7 @@
 # runs the check and the end-to-end run in the lab against that tree, and
 # only when both pass makes the annotated tag and pushes it. The tag
 # therefore means "this commit passed", and every kiosk builds it on its
-# next night.
+# next update run.
 set -eu
 cd "$(dirname "$0")/.."
 

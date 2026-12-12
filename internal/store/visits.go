@@ -60,8 +60,8 @@ type CheckedIn struct {
 //
 // The detail's salt is made here. ndaVersion is the version the guest was
 // shown, and has to be the current one. expected is the id of the expected
-// guest the form was filled in from, or empty: that row is used now, and is
-// removed in the transaction that stores the visit.
+// guest the form was filled in from, or empty: that row is removed in the
+// transaction that stores the visit.
 func (s *Store) CheckIn(ctx context.Context, k Kiosk, d visit.Detail, ndaVersion int64, expected string, now time.Time) (CheckedIn, error) {
 	var result CheckedIn
 	err := s.tx(ctx, func(tx *sql.Tx) error {

@@ -6,25 +6,24 @@ What each release changed, for whoever runs a kiosk. The newest release is first
 
 ### Added
 
-- **Updates:** the output is a console. It shows a run from the moment Update now is pressed, adds each line as the run writes it, and stays at the newest line. It holds one run: the one under way, or the last. Copy takes its text. A run under way is named beside Last run started, and nothing on the page moves when it starts or ends.
-- **Staff pages:** a button that cannot be taken back asks first: revoking a kiosk, removing a site or an uploaded file, resetting a second factor, publishing an NDA text, dropping a signing request, restarting the service.
-- **Staff pages:** a form with changes asks before it is left behind.
+- **Updates:** the output is a console. It shows a run from the moment Update now is pressed, adds each line as the run writes it, stays at the newest line, and holds one run: the one under way, or the last. Copy takes its text. A run under way is named beside Last run started, and nothing on the page moves when it starts or ends.
+- **Staff pages:** a button that cannot be taken back asks first (revoking a kiosk, removing a site or an uploaded file, resetting a second factor, publishing an NDA text, dropping a signing request, restarting the service), and a form with changes asks before it is left behind.
 - **Staff pages:** a Copy button beside the values that are copied by hand: the redirect URI, the backup's public key, the chain head, the certificate's fingerprint, the signing request.
 - **Home and Kiosks:** the numbers of the day renew themselves, and so does the list of kiosks while a tablet has yet to enter its code. A change that waits for the container's own run shows its outcome by itself.
 - **License:** Apache License 2.0 with the Commons Clause. Free to use, change and share; not to sell.
+
+Every staff page works as before in a browser with JavaScript turned off.
 
 ### Changed
 
 - **Sign-in:** what a page asks for by itself does not count as use of the session, so a screen left open still signs out after 30 minutes.
 - **Sign-in and Web server:** the fields of a source that is switched off, and the TLS 1.2 suites while TLS 1.2 is off, are shown dimmed. They are saved as before.
-- **Updates:** Update now, when there is nothing newer, takes as long as Check for updates, about a second. The two go through the same steps, and a check now also asks the service whether it is healthy.
-- **Speed:** the minute's housekeeping no longer takes the database's one writer unless there is something to close or purge, and the Home page counts in the database.
-
-Every staff page works as before in a browser with JavaScript turned off.
+- **Updates:** Update now and Check for updates go through the same steps, so Update now with nothing newer takes about a second, and a check also asks the service whether it is healthy.
+- **Speed:** the minute's housekeeping takes the database's one writer only when there is something to close or purge, and the Home page counts in the database.
 
 ### Fixed
 
-- **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The service starts, the banner says that the record failed its check, and Verify names what it could not read.
+- **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The banner says that the record failed its check, and Verify names what it could not read.
 - **Restore:** an uploaded file is held to the kiosk's schema in every table, index and trigger, whatever its name. A trigger or an index named like one of SQLite's own was passed over before.
 - **Restore and reset:** a restore over a database with a damaged page goes through, where it was dropped at the restart because the safety copy could not be made. A restart that is stopped while it applies a restore or a reset keeps it for the next start.
 

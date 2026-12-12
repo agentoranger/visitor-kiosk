@@ -44,8 +44,9 @@ type Preset struct {
 	Theme Theme
 }
 
-// Presets are the looks the icon library was drawn with, each given the
-// palette for the other mode that it lacked.
+// Presets are the looks the Appearance page offers. The first six are the
+// ones the icon library was drawn with, each with a palette for its other
+// mode.
 var Presets = []Preset{
 	{"Original", Theme{"auto", Palette{"#122B49", "#265DFA", "#FFFFFF"}, Palette{"#F4F7FB", "#7EA2FF", "#0F1B2D"}, 15, "soft", "duotone"}},
 	{"Teal", Theme{"auto", Palette{"#142D35", "#008477", "#F8FFFC"}, Palette{"#EFFBF8", "#69E5D0", "#0F2328"}, 15, "soft", "duotone"}},
@@ -284,10 +285,11 @@ func ValidColor(text string) bool {
 }
 
 // Styles serves a stylesheet of the static files with rules in front of it:
-// the theme's, and whatever else of the look is set as data. One request, as
-// before there was a theme. look returns the look of this moment: its name
-// and its rules. The answer is the same under every look's name, so a page
-// that was rendered a moment before a change still gets a stylesheet.
+// the theme's, and whatever else of the look is set as data, so that the
+// look costs a page no request of its own. look returns the look of this
+// moment: its name and its rules. The answer is the same under every look's
+// name, so a page that was rendered a moment before a change still gets a
+// stylesheet.
 func Styles(files fs.FS, look func() (name, rules string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
@@ -301,9 +303,8 @@ func Styles(files fs.FS, look func() (name, rules string)) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		// Kept for good only under the name of the look it is: a page that
-		// was rendered a moment before the look changed asks under the old
-		// name, and what it gets is not that look.
+		// Kept for good only under the name of the look it is: under any
+		// other name, what a page gets is not the look it asked for.
 		name, rules := look()
 		if r.PathValue("look") == name {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
