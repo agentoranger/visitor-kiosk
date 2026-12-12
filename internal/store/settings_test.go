@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestSitesKeepTheirOrderAndGoOnlyWithoutATablet(t *testing.T) {
@@ -33,7 +34,7 @@ func TestSitesKeepTheirOrderAndGoOnlyWithoutATablet(t *testing.T) {
 	if _, err := f.Expect(ctx, Expected{Site: "STL", Day: "2026-12-11", Name: "Ada Lovelace", Host: "Sam Host", Purpose: "A visit", EnteredBy: "admin"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.RemoveSite(ctx, "STL"); err != nil {
+	if err := f.RemoveSite(ctx, "STL", t0); err != nil {
 		t.Fatal(err)
 	}
 	if names, err := f.Suggestions(ctx, "STL"); err != nil || len(names) != 0 {
@@ -43,22 +44,24 @@ func TestSitesKeepTheirOrderAndGoOnlyWithoutATablet(t *testing.T) {
 		t.Errorf("expected at a removed site: %v, %v", guests, err)
 	}
 
-	// A site with a tablet stays until the tablet is revoked, and its visits
-	// stay in the record after it.
+	// A site with a tablet stays until the tablet is revoked. Its visits stay
+	// in the record after it, and the one that was open is closed by the
+	// system at the removal: no midnight would come for it.
 	f.checkIn(t, 1, "Jane Doe", t0)
-	if err := f.RemoveSite(ctx, "NYC"); !errors.Is(err, ErrInUse) {
+	if err := f.RemoveSite(ctx, "NYC", t0); !errors.Is(err, ErrInUse) {
 		t.Errorf("removing a site with a tablet: %v", err)
 	}
 	if err := f.RevokeKiosk(ctx, f.kiosk.ID, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.RemoveSite(ctx, "NYC"); err != nil {
+	if err := f.RemoveSite(ctx, "NYC", t0.Add(time.Hour)); err != nil {
 		t.Errorf("removing a site whose tablet is revoked: %v", err)
 	}
-	if err := f.RemoveSite(ctx, "NYC"); !errors.Is(err, ErrNotFound) {
+	if err := f.RemoveSite(ctx, "NYC", t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("removing a site that is gone: %v", err)
 	}
-	if visits, err := f.Visits(ctx, Filter{Site: "NYC"}); err != nil || len(visits) != 1 {
+	if visits, err := f.Visits(ctx, Filter{Site: "NYC"}); err != nil || len(visits) != 1 ||
+		visits[0].State != StateClosedBySystem || !visits[0].Ended.Equal(t0.Add(time.Hour)) {
 		t.Errorf("the visits of a removed site: %v, %v", visits, err)
 	}
 	if report := f.verify(t, nil); !report.OK() {

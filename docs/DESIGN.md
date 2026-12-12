@@ -134,7 +134,7 @@ Check out is two taps and under five seconds: tap Check out, tap your name.
 - Tapping a name checks out immediately, with no confirmation.
 - The Done screen says goodbye by first name and offers Undo for 5 seconds. Undo appends a `check_out_undone` event, and the server accepts it only from the same kiosk within 15 seconds of the check-out.
 - A Host or an Administrator can close an open visit from the staff pages, for a guest who left without the tablet. That appends a `staff_check_out` event, and the log names who did it.
-- Any visit still open at midnight in the site's time zone is closed by the service with an `auto_close` event. Reports and exports show these as closed by the system, and a staff check-out as closed by staff, never as a guest check-out.
+- Any visit still open at midnight in the site's time zone is closed by the service with an `auto_close` event, and so is a visit still open at a site when the site is removed. Reports and exports show these as closed by the system, and a staff check-out as closed by staff, never as a guest check-out.
 
 ### Expected guests
 
@@ -240,7 +240,7 @@ An Administrator sets these on the staff pages. Each is stored in the database, 
 
 | Setting | Page | Meaning |
 | --- | --- | --- |
-| Sites | Sites | Each site's code, which the record names and which never changes; its name; its time zone, which decides when its day begins and ends. The first site's clock is the one the backup schedule runs on. A site goes only when no tablet is registered at it, and its visits stay. |
+| Sites | Sites | Each site's code, which the record names and which never changes; its name; its time zone, which decides when its day begins and ends. The first site's clock is the one the backup schedule runs on. A site goes only when no tablet is registered at it. Its visits stay, and those still open are closed by the service. |
 | Organization | Settings | The name on the tablet's Welcome and on the staff pages. |
 | Public address | Settings | The HTTPS origin staff and tablets use. Entra ID sends a sign-in back to it, so Sign in with Microsoft is offered only once it is set. |
 | Retention period | Settings | Days a visitor's details are kept. It has no default: while it is not set nothing is purged, and every Administrator's page says so. |

@@ -28,7 +28,7 @@ import (
 type Store interface {
 	Sites(ctx context.Context) ([]store.Site, error)
 	PutSite(ctx context.Context, site store.Site) error
-	RemoveSite(ctx context.Context, code string) error
+	RemoveSite(ctx context.Context, code string, now time.Time) error
 	Settings(ctx context.Context) (map[string]string, error)
 	PutSettings(ctx context.Context, settings map[string]string) error
 }
@@ -335,10 +335,11 @@ func (l *Live) SaveSite(ctx context.Context, code, name, zone string) error {
 	})
 }
 
-// RemoveSite removes a site. Its visits stay in the record.
-func (l *Live) RemoveSite(ctx context.Context, code string) error {
+// RemoveSite removes a site. Its visits stay in the record, and those still
+// open are closed as of now.
+func (l *Live) RemoveSite(ctx context.Context, code string, now time.Time) error {
 	return l.change(ctx, func() error {
-		err := l.store.RemoveSite(ctx, code)
+		err := l.store.RemoveSite(ctx, code, now)
 		if errors.Is(err, store.ErrInUse) {
 			return Problem("A tablet is still registered at " + code + ". Revoke it on the Kiosks page first.")
 		}

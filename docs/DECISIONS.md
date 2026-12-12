@@ -39,6 +39,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 ### The record
 
 - **A visit's state is read from its newest event that is not a purge.** No state is stored.
+- **Removing a site closes the visits still open there,** as the system and in the removal's own transaction. Midnight's close goes through the sites there are, so such a visit would have stayed open for good, and a removal that asked for every guest to be checked out first would hold an Administrator to the lobby.
 - **A purge empties the write-ahead log.** `secure_delete` overwrites the row in its page, and the page as it was before stays in the log until a checkpoint.
 - **A staff check-out is its own event type, without a kiosk.** Who did it is in the log, which the service cannot alter. The host stays text, and an expected guest stays outside the record: no visit depends on a directory entry or a form that may be gone tomorrow.
 - **An expected guest's id is random text, and an entry is never edited.** A row number is handed out again, and a tablet that still showed yesterday's list would use up somebody else's entry. Removing and entering again is one form less to keep right.

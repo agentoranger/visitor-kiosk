@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
 )
 
 // Site is a site as it is stored: the zone by its name.
@@ -52,9 +55,11 @@ func (s *Store) PutSite(ctx context.Context, site Site) error {
 
 // RemoveSite removes a site and what was only ever about its future: the
 // Hosts' assignment to it, its expected guests and the names its tablet
-// suggests. Its visits stay in the record under its code. A site that a
-// tablet is still registered at is ErrInUse: the tablet is revoked first.
-func (s *Store) RemoveSite(ctx context.Context, code string) error {
+// suggests. Its visits stay in the record under its code, and one that is
+// still open is closed here, by the system: midnight's close goes through
+// the sites there are, so it would stay open for good. A site that a tablet
+// is still registered at is ErrInUse: the tablet is revoked first.
+func (s *Store) RemoveSite(ctx context.Context, code string, now time.Time) error {
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("remove site: %w", err)
@@ -76,6 +81,16 @@ func (s *Store) RemoveSite(ctx context.Context, code string) error {
 	}
 	for _, table := range []string{"user_site", "expected_guest", "directory_person"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE site = ?`, code); err != nil {
+			return fmt.Errorf("remove site: %w", err)
+		}
+	}
+	// Every time a row holds is before the year 9999.
+	open, err := queryIDs(ctx, tx, openBefore, code, "9999")
+	if err != nil {
+		return fmt.Errorf("remove site: %w", err)
+	}
+	for _, id := range open {
+		if _, err := appendEvent(ctx, tx, visit.Event{VisitID: id, Type: visit.AutoClose, Site: code, At: now}); err != nil {
 			return fmt.Errorf("remove site: %w", err)
 		}
 	}

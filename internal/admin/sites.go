@@ -104,7 +104,7 @@ func (h *Handler) saveSite(w http.ResponseWriter, r *http.Request, user store.Us
 
 func (h *Handler) removeSite(w http.ResponseWriter, r *http.Request, user store.User) {
 	code := r.PathValue("code")
-	err := h.settings.RemoveSite(r.Context(), code)
+	err := h.settings.RemoveSite(r.Context(), code, h.now())
 	switch problem, ok := problemOf(err); {
 	case ok:
 		h.showSites(w, r, user, http.StatusConflict, func(p *sitesPage) { p.Problem = problem })

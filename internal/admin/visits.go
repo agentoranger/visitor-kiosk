@@ -102,8 +102,8 @@ type visitsPage struct {
 }
 
 // stateWords are the states as the pages and the export show them. A visit
-// the service closed at midnight, or staff closed by hand, is never shown as
-// a guest's own check-out.
+// the service closed, at midnight or with its site, or staff closed by hand,
+// is never shown as a guest's own check-out.
 func stateWords(v store.Visit) string {
 	switch v.State {
 	case store.StateCheckedOut:
@@ -182,7 +182,7 @@ var eventWords = map[visit.EventType]string{
 	visit.CheckOut:       "Checked out",
 	visit.CheckOutUndone: "Check-out undone",
 	visit.StaffCheckOut:  "Closed by staff, for a guest who left without the tablet",
-	visit.AutoClose:      "Closed by the system at midnight",
+	visit.AutoClose:      "Closed by the system",
 	visit.Purge:          "Details purged at the end of the retention period",
 }
 

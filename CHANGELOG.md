@@ -30,6 +30,7 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Tablet:** a check-in sent again under the id of a stored visit is answered with the host that request names. It was answered with the stored visit's host.
 - **Backups:** a backup that was cut off, by a restart of the service or a browser that left, is no longer recorded as a failed backup and raises no alert. It stays due.
 - **Backups:** the Reset card and the page after a reset say that every account is removed and that the first account, `admin` with the default password, is there again.
+- **Sites:** removing a site closes the visits that are still open there, as closed by the system. They stayed open for good.
 - **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The banner says that the record failed its check, and Verify names what it could not read.
 - **Restore:** an uploaded file is held to the kiosk's schema in every table, index and trigger, whatever its name. A trigger or an index named like one of SQLite's own was passed over before.
 - **Restore and reset:** a restore over a database with a damaged page goes through, where it was dropped at the restart because the safety copy could not be made. A restart that is stopped while it applies a restore or a reset keeps it for the next start.
