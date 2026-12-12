@@ -75,8 +75,21 @@ func removeDatabase(dir *os.Root, name string) error {
 	return errors.Join(errs...)
 }
 
-// keep writes a safety copy of the database under the given name, in place
-// of an older copy of that name.
+// writeFile makes a new file of what a reader holds, and has it on the disk
+// before it returns.
+func writeFile(dir *os.Root, name string, from io.Reader) error {
+	file, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = io.Copy(file, from); err == nil {
+		err = file.Sync()
+	}
+	return errors.Join(err, file.Close())
+}
+
+// keep writes a safety copy of the open database under the given name, in
+// place of an older copy of that name.
 func (s *Store) keep(ctx context.Context, name string) error {
 	fresh := name + ".new"
 	if err := removeDatabase(s.dir, fresh); err != nil {
@@ -143,15 +156,7 @@ func (s *Store) StageRestore(ctx context.Context, upload io.Reader, by string, n
 	if err := removeDatabase(s.dir, uploadFile); err != nil {
 		return err
 	}
-	file, err := s.dir.OpenFile(uploadFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(file, upload)
-	if err == nil {
-		err = file.Sync()
-	}
-	if err = errors.Join(err, file.Close()); err != nil {
+	if err := writeFile(s.dir, uploadFile, upload); err != nil {
 		return fmt.Errorf("store the upload: %w", err)
 	}
 	if err := check(ctx, s.sibling(uploadFile)); err != nil {
@@ -446,6 +451,11 @@ func ApplyPending(ctx context.Context, path string, now time.Time) (*Replacement
 	}
 
 	replacement, err := replace(ctx, dir, path, body, now)
+	// A start that was told to stop was cut short, not refused: what is staged
+	// stays for the next one.
+	if err != nil && ctx.Err() != nil {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.Join(err, dir.Remove(pendingNote), removeDatabase(dir, pendingFile))
 	}
@@ -482,12 +492,26 @@ func replace(ctx context.Context, dir *os.Root, path string, note []byte, now ti
 	if err == nil && staged.Kind == visit.Restore {
 		tablets, err = old.tablets(ctx)
 	}
-	if err == nil {
-		err = old.keep(ctx, copyName)
-	}
 	// Closing checkpoints the old database's write-ahead log, which must not
 	// outlive the file it belongs to.
 	if err = errors.Join(err, old.Close()); err != nil {
+		return nil, err
+	}
+	// The closed file is the whole database, and it is kept as it lies. A copy
+	// made through SQLite needs every page of it to read, and a restore is the
+	// remedy for a database that no longer does.
+	aside := copyName + ".new"
+	if err := removeDatabase(dir, aside); err != nil {
+		return nil, err
+	}
+	file, err := dir.Open(filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(writeFile(dir, aside, file), file.Close()); err != nil {
+		return nil, err
+	}
+	if err := dir.Rename(aside, copyName); err != nil {
 		return nil, err
 	}
 

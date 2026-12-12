@@ -205,7 +205,7 @@ func (s *Store) Kiosks(ctx context.Context) ([]Kiosk, error) {
 
 // Snapshot writes a consistent copy of the whole database to a new file. It
 // never depends on a crash-consistent copy of a live write-ahead log, which
-// is why every backup and safety copy is made this way.
+// is why every backup, and the copy before a migration, is made this way.
 func (s *Store) Snapshot(ctx context.Context, path string) error {
 	if _, err := s.write.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
 		return fmt.Errorf("snapshot: %w", err)

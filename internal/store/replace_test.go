@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -463,6 +464,66 @@ func TestApplyPendingAfterAStartThatWasCutShort(t *testing.T) {
 		// The copy of the database is kept; the staged file is gone.
 		if left := beside(t, s); !slices.Equal(left, []string{beforeRestore}) {
 			t.Errorf("beside the database: %v", left)
+		}
+	})
+
+	t.Run("a start that was told to stop keeps what is staged", func(t *testing.T) {
+		f := setup(t)
+		f.checkIn(t, 1, "Ada Lovelace", t0)
+		old := headOf(t, f.Store)
+		if err := f.StageReset(ctx, admin, t0); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		stopped, stop := context.WithCancel(ctx)
+		stop()
+		if replaced, err := ApplyPending(stopped, f.path, t0); replaced != nil || err == nil {
+			t.Fatalf("%+v, %v", replaced, err)
+		}
+		replaced, err := ApplyPending(ctx, f.path, t0)
+		if err != nil || replaced == nil || replaced.Replaced != old {
+			t.Fatalf("the next start: %+v, %v", replaced, err)
+		}
+	})
+
+	// A restore is the remedy for a database that no longer reads to its end,
+	// so it does not need to read it to its end.
+	t.Run("over a database with a page that is lost", func(t *testing.T) {
+		f := setup(t)
+		f.checkIn(t, 1, "Ada Lovelace", t0)
+		old := headOf(t, f.Store)
+		if err := stage(t, f.Store, snapshot(t, f.Store)); err != nil {
+			t.Fatal(err)
+		}
+		var page, size int64
+		if err := f.read.QueryRowContext(ctx, "SELECT rootpage FROM sqlite_schema WHERE name = 'visitor_detail'").Scan(&page); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.read.QueryRowContext(ctx, "PRAGMA page_size").Scan(&size); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		file, err := os.OpenFile(f.path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = file.WriteAt(make([]byte, size), (page-1)*size)
+		if err = errors.Join(err, file.Close()); err != nil {
+			t.Fatal(err)
+		}
+
+		replaced, err := ApplyPending(ctx, f.path, t0)
+		if err != nil || replaced == nil || replaced.Replaced != old {
+			t.Fatalf("%+v, %v", replaced, err)
+		}
+		s := reopen(t, f.path)
+		if report, err := s.Verify(ctx, nil); err != nil || !report.OK() || lastEvent(t, s).Type != visit.Restore {
+			t.Errorf("the restored record: %+v, %v", report, err)
+		}
+		// The copy is the database as it lay, its lost page included.
+		kept, err := os.ReadFile(s.sibling(beforeRestore))
+		if err != nil || int64(len(kept)) < page*size || !bytes.Equal(kept[(page-1)*size:page*size], make([]byte, size)) {
+			t.Errorf("the safety copy is not the database as it lay: %d bytes, %v", len(kept), err)
 		}
 	})
 }
