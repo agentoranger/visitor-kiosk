@@ -109,6 +109,25 @@ func TestValidID(t *testing.T) {
 	}
 }
 
+func TestLine(t *testing.T) {
+	tests := []struct {
+		in, want string
+		ok       bool
+	}{
+		{"  Front   desk\t1 ", "Front desk 1", true},
+		{"", "", true},
+		{"Zo\u00eb", "Zo\u00eb", true},
+		{"Front\adesk", "", false},
+		{"Front\u200bdesk", "", false},
+		{"Front\xffdesk", "", false},
+	}
+	for _, tt := range tests {
+		if got, ok := Line(tt.in); got != tt.want || ok != tt.ok {
+			t.Errorf("Line(%q) = %q, %v; want %q, %v", tt.in, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
 func TestLabel(t *testing.T) {
 	tests := []struct{ name, first, initial string }{
 		{"Jane Doe", "Jane", "D"},

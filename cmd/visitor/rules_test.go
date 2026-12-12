@@ -60,7 +60,7 @@ func TestImportDirection(t *testing.T) {
 		"ldaptest":    {},
 		"browsertest": {},
 		"media":       {},
-		"settings":    {"internal/store", "internal/web", "internal/media"},
+		"settings":    {"internal/visit", "internal/store", "internal/web", "internal/media"},
 		"kiosk":       {"internal/visit", "internal/store", "internal/notify", "internal/web", "internal/settings", "internal/media"},
 		"admin":       {"internal/visit", "internal/store", "internal/web", "internal/backup", "internal/auth", "internal/settings", "internal/certs", "internal/system", "internal/media"},
 	}

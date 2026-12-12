@@ -13,6 +13,7 @@ import (
 
 	"github.com/agentoranger/visitor-kiosk/internal/auth"
 	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
 	"github.com/agentoranger/visitor-kiosk/internal/web"
 )
 
@@ -215,14 +216,14 @@ func (h *Handler) saveUsers(w http.ResponseWriter, r *http.Request, user store.U
 // createUser makes a local account.
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, user store.User) {
 	signIn := strings.ToLower(strings.TrimSpace(r.PostFormValue("signin")))
-	name := strings.TrimSpace(r.PostFormValue("name"))
+	name, clean := visit.Line(r.PostFormValue("name"))
 	role := r.PostFormValue("role")
 	back := func(p *usersPage) { p.SignIn, p.Name, p.Role = signIn, name, role }
 	problem := ""
 	switch {
 	case !signInName.MatchString(signIn):
 		problem = "The sign-in name takes lower-case letters, digits, dot, hyphen and underscore, 64 at most."
-	case name == "" || utf8.RuneCountInString(name) > 100 || !utf8.ValidString(name):
+	case !clean || name == "" || utf8.RuneCountInString(name) > 100:
 		problem = "The name needs 1 to 100 characters."
 	case roleWords[role] == "":
 		problem = "Choose a role."

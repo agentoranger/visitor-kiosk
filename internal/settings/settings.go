@@ -18,9 +18,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agentoranger/visitor-kiosk/internal/media"
 	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
 	"github.com/agentoranger/visitor-kiosk/internal/web"
 )
 
@@ -310,8 +312,11 @@ func parseAddress(text string) (*url.URL, error) {
 }
 
 func tidyName(name string) (string, error) {
-	name = strings.Join(strings.Fields(name), " ")
-	if len([]rune(name)) > MaxName {
+	name, ok := visit.Line(name)
+	if !ok {
+		return "", Problem("A name holds a character that cannot be used.")
+	}
+	if utf8.RuneCountInString(name) > MaxName {
 		return "", Problem(fmt.Sprintf("A name has %d characters at most.", MaxName))
 	}
 	return name, nil
@@ -412,8 +417,11 @@ func (l *Live) UseMedia(ctx context.Context, library *media.Library) error {
 // SaveWelcome stores the line under the logo on the tablet's first page.
 // An empty one means there is none.
 func (l *Live) SaveWelcome(ctx context.Context, text string) error {
-	text = strings.Join(strings.Fields(text), " ")
-	if len([]rune(text)) > MaxWelcome {
+	text, ok := visit.Line(text)
+	if !ok {
+		return Problem("The welcome message holds a character that cannot be used.")
+	}
+	if utf8.RuneCountInString(text) > MaxWelcome {
 		return Problem(fmt.Sprintf("The welcome message has %d characters at most.", MaxWelcome))
 	}
 	return l.change(ctx, func() error {

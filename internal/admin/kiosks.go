@@ -5,11 +5,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/agentoranger/visitor-kiosk/internal/store"
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
 	"github.com/agentoranger/visitor-kiosk/internal/web"
 )
 
@@ -74,25 +73,12 @@ func (h *Handler) kiosks(w http.ResponseWriter, r *http.Request, user store.User
 // maxLabel is the longest label a tablet can have.
 const maxLabel = 50
 
-// label checks the name an admin gives a tablet.
-func label(s string) (string, bool) {
-	s = strings.Join(strings.Fields(s), " ")
-	if s == "" || utf8.RuneCountInString(s) > maxLabel {
-		return "", false
-	}
-	for _, r := range s {
-		if r != ' ' && !unicode.IsPrint(r) {
-			return "", false
-		}
-	}
-	return s, true
-}
-
 // createKiosk registers a tablet and shows its one-time code, once, on the
 // answer itself: a redirect would put the code in a URL.
 func (h *Handler) createKiosk(w http.ResponseWriter, r *http.Request, user store.User) {
 	site, known := h.site(r.PostFormValue("site"))
-	name, ok := label(r.PostFormValue("label"))
+	name, ok := visit.Line(r.PostFormValue("label"))
+	ok = ok && name != "" && utf8.RuneCountInString(name) <= maxLabel
 	problem := ""
 	switch {
 	case !known:

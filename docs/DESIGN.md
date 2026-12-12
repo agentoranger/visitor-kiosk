@@ -585,7 +585,7 @@ Code standards (**must**):
 - No em dashes or en dashes anywhere: code, comments, templates, guest-facing text, or documentation.
 - Dependency direction:
   - `visit`, `web`, `notify`, `sched`, `backup`, `certs`, `media`, `oidctest`, `ldaptest` and `browsertest` import nothing internal.
-  - `store` imports `visit`. `settings` imports `store`, `web` and `media`. `auth` and `system` import `certs`, and `apply` imports `system` and `certs`.
+  - `store` imports `visit`. `settings` imports `visit`, `store`, `web` and `media`. `auth` and `system` import `certs`, and `apply` imports `system` and `certs`.
   - `kiosk` and `admin` use the types of `store`, and hold the store itself through a small interface that each declares, which lists everything that package can do to the record. They never import each other.
   - `cmd/visitor` is the only place that wires concrete types together.
 - `cmd/visitor/rules_test.go` fails if an import breaks this direction, if a package other than `store` imports the SQLite driver, one other than `backup` and `apply` imports `os/exec`, one other than `auth` the LDAP module or one other than `certs` the PKCS #12 module, or if `go.mod` requires a module outside the dependency budget.

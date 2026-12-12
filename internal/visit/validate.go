@@ -75,17 +75,31 @@ func (f Form) Normalize() (Detail, error) {
 	return d, nil
 }
 
-// cleanText trims a field, folds its inner space, and checks its length in
-// characters and that it holds nothing but printable ones.
-func cleanText(field, s string, least, most int) (string, error) {
+// Line cleans one line of typed text: surrounding space removed, and runs of
+// inner space made one. It reports whether what is left is valid text of
+// printable characters. Every name, label and message a person types into a
+// form goes through it; how long one may be is the caller's to check.
+func Line(s string) (string, bool) {
 	if !utf8.ValidString(s) {
-		return "", &FieldError{field, "is not valid text"}
+		return "", false
 	}
 	s = strings.Join(strings.Fields(s), " ")
 	for _, r := range s {
 		if r != ' ' && !unicode.IsPrint(r) {
-			return "", &FieldError{field, "holds a character that cannot be used"}
+			return "", false
 		}
+	}
+	return s, true
+}
+
+// cleanText cleans a field as a line and checks its length in characters.
+func cleanText(field, s string, least, most int) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", &FieldError{field, "is not valid text"}
+	}
+	s, ok := Line(s)
+	if !ok {
+		return "", &FieldError{field, "holds a character that cannot be used"}
 	}
 	switch n := utf8.RuneCountInString(s); {
 	case n < least:
