@@ -454,6 +454,16 @@ func TestAFailedCopyAndTheNextSuccess(t *testing.T) {
 		t.Error("the alert came back with a restart")
 	}
 
+	// A backup that was told to stop is no failed backup: nothing is kept of
+	// it, and no alert is raised.
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.fail = errors.New("signal: killed")
+	if err := f.Run(stopped, later.Add(30*time.Minute)); err == nil || f.Failed() || !f.Last().At.Equal(later) {
+		t.Errorf("a backup that was told to stop: %v, %+v", err, f.Last())
+	}
+	f.fail = nil
+
 	// A snapshot that cannot be made is a failure as well, and starts no
 	// program.
 	calls := len(f.calls)

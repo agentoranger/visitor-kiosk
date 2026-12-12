@@ -539,6 +539,11 @@ func (s *Service) Run(ctx context.Context, now time.Time) error {
 	settings := s.Settings()
 	name := FileName(now.In(s.where()))
 	err := s.backUp(ctx, settings, name)
+	// A run that was told to stop, by the service's stop or by a browser that
+	// left, did not fail: nothing is kept of it, and the backup is still due.
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 
 	result := Result{At: now, OK: err == nil, File: name, Destination: settings.Destination}
 	s.mu.Lock()
