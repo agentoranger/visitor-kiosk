@@ -168,6 +168,12 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 			logger.Error("closing the database", slog.String("error", err.Error()))
 		}
 	}()
+	// A record from before the chain held the NDA texts gets their events.
+	if texts, err := db.RecordNDAs(ctx, time.Now()); err != nil {
+		logger.Error("the published NDA texts were not added to the chain", slog.String("error", err.Error()))
+	} else if texts > 0 {
+		logger.Info("the published NDA texts were added to the chain", slog.Int("texts", texts))
+	}
 	alerts := &web.Alerts{}
 	report, err := db.Verify(ctx, nil)
 	if err != nil {

@@ -8,8 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/visit"
 )
 
 // hashSecret is how a token, a one-time code or a session id is kept: as its
@@ -45,17 +49,77 @@ func scanNDA(row scanner) (NDA, error) {
 	return n, err
 }
 
-// PublishNDA stores a new NDA text, which is the current one from then on.
-// Earlier visits keep pointing at the text they agreed to.
+// PublishNDA stores a new NDA text, which is the current one from then on,
+// and appends the publish event that holds the chain to it. Earlier visits
+// keep pointing at the text they agreed to.
 func (s *Store) PublishNDA(ctx context.Context, body, by string, now time.Time) (NDA, error) {
 	n := NDA{Body: body, SHA256: hashSecret(body), PublishedAt: now.UTC().Truncate(time.Second), PublishedBy: by}
-	result, err := s.write.ExecContext(ctx, `INSERT INTO nda_version (body, body_sha256, published_at, published_by)
-		VALUES (?, ?, ?, ?)`, n.Body, n.SHA256, formatTime(now), by)
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO nda_version (body, body_sha256, published_at, published_by)
+			VALUES (?, ?, ?, ?)`, n.Body, n.SHA256, formatTime(now), by)
+		if err != nil {
+			return err
+		}
+		if n.ID, err = result.LastInsertId(); err != nil {
+			return err
+		}
+		_, err = appendEvent(ctx, tx, visit.Event{Type: visit.Publish, At: now, NDAVersion: n.ID, DetailDigest: n.SHA256})
+		return err
+	})
 	if err != nil {
 		return NDA{}, fmt.Errorf("publish NDA: %w", err)
 	}
-	n.ID, err = result.LastInsertId()
-	return n, err
+	return n, nil
+}
+
+// ndaDigests returns the SHA-256 of every NDA text as it is stored now, by
+// its version. The digest is worked out from the text: the one the row keeps
+// beside it proves nothing to whoever can write the row.
+func ndaDigests(ctx context.Context, q queryer) (map[int64]string, error) {
+	rows, err := q.QueryContext(ctx, "SELECT id, body FROM nda_version")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	digests := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var body string
+		if err := rows.Scan(&id, &body); err != nil {
+			return nil, err
+		}
+		digests[id] = hashSecret(body)
+	}
+	return digests, rows.Err()
+}
+
+// RecordNDAs appends the publish event of every NDA text and returns how
+// many it appended. It does so only in a record that holds no publish event
+// at all: one from before the chain held the texts, at the first start that
+// knows of them, or a snapshot of such a record after its restore. Anywhere
+// else a text without its event is a problem for Verify to report, and is
+// left as it is.
+func (s *Store) RecordNDAs(ctx context.Context, now time.Time) (int, error) {
+	var count int
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var held bool
+		err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM event WHERE type = 'publish')").Scan(&held)
+		if err != nil || held {
+			return err
+		}
+		digests, err := ndaDigests(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, id := range slices.Sorted(maps.Keys(digests)) {
+			if _, err := appendEvent(ctx, tx, visit.Event{Type: visit.Publish, At: now, NDAVersion: id, DetailDigest: digests[id]}); err != nil {
+				return err
+			}
+		}
+		count = len(digests)
+		return nil
+	})
+	return count, err
 }
 
 // CurrentNDA returns the newest NDA text, or ErrNotFound while none is

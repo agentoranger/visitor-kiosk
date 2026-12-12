@@ -359,7 +359,7 @@ func TestDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events int
-	if query(t, path, "SELECT COUNT(*) FROM event", &events); events != 2 {
+	if query(t, path, "SELECT COUNT(*) FROM event", &events); events != 3 {
 		t.Errorf("the download holds %d events", events)
 	}
 	// A download is not a backup, and leaves nothing behind.
@@ -520,7 +520,7 @@ func TestRestoreFromAFile(t *testing.T) {
 	if kind != "restore" || head != old.Hash {
 		t.Errorf("the newest event is a %s that names %s, want a restore that names %s", kind, head, old.Hash)
 	}
-	if report, err := s.Verify(ctx, nil); err != nil || !report.OK() || report.Events != 2 {
+	if report, err := s.Verify(ctx, nil); err != nil || !report.OK() || report.Events != 3 {
 		t.Errorf("verify after the restore: %+v, %v", report, err)
 	}
 	if _, err := s.Record(ctx, id(1)); err != nil {
@@ -535,7 +535,7 @@ func TestRestoreFromAFile(t *testing.T) {
 	}
 	// The old database is kept aside, whole.
 	var events int
-	if query(t, filepath.Join(f.dir, "before-restore.db"), "SELECT COUNT(*) FROM event", &events); events != 2 {
+	if query(t, filepath.Join(f.dir, "before-restore.db"), "SELECT COUNT(*) FROM event", &events); events != 3 {
 		t.Errorf("the database kept aside holds %d events", events)
 	}
 	query(t, filepath.Join(f.dir, "before-restore.db"), "SELECT row_hash FROM event ORDER BY seq DESC LIMIT 1", &head)

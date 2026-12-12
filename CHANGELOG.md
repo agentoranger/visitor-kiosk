@@ -10,6 +10,7 @@ What each release changed, for whoever runs a kiosk. The newest release is first
 - **Staff pages:** a button that cannot be taken back asks first (revoking a kiosk, removing a site or an uploaded file, resetting a second factor, publishing an NDA text, dropping a signing request, restarting the service), and a form with changes asks before it is left behind.
 - **Staff pages:** a Copy button beside the values that are copied by hand: the redirect URI, the backup's public key, the chain head, the certificate's fingerprint, the signing request.
 - **Home and Kiosks:** the numbers of the day renew themselves, and so does the list of kiosks while a tablet has yet to enter its code. A change that waits for the container's own run shows its outcome by itself.
+- **Record:** a published NDA text is part of the chain. Publishing appends an event that names the version and holds the digest of its text, and Verify holds every text to its event, so a text changed in the database file is found. The texts published before this release get their events when it first starts.
 - **License:** Apache License 2.0 with the Commons Clause. Free to use, change and share; not to sell.
 
 Every staff page works as before in a browser with JavaScript turned off.

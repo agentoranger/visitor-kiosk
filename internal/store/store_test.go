@@ -155,7 +155,7 @@ func TestCheckInAndRepeat(t *testing.T) {
 	if record.Visit.Detail.Name != "Jane Doe" || len(record.Events) != 1 {
 		t.Errorf("after the repeat: %+v, %d events", record.Visit.Detail, len(record.Events))
 	}
-	if report := f.verify(t, nil); !report.OK() || report.Events != 1 {
+	if report := f.verify(t, nil); !report.OK() || report.Events != 2 {
 		t.Errorf("verify: %+v", report)
 	}
 }
@@ -170,7 +170,7 @@ func TestCheckInAgainstAReplacedNDA(t *testing.T) {
 	if !errors.Is(err, ErrStaleNDA) {
 		t.Fatalf("got %v, want ErrStaleNDA", err)
 	}
-	if report := f.verify(t, nil); report.Events != 0 {
+	if report := f.verify(t, nil); report.Events != 2 {
 		t.Errorf("a refused check-in left %d events", report.Events)
 	}
 }
@@ -227,7 +227,7 @@ func TestCheckOutAndUndo(t *testing.T) {
 	if err := f.UndoCheckOut(ctx, f.kiosk, id(1), out.Add(6*time.Second)); !errors.Is(err, ErrUndo) {
 		t.Errorf("an undo of an open visit: %v", err)
 	}
-	if report := f.verify(t, nil); !report.OK() || report.Events != 3 {
+	if report := f.verify(t, nil); !report.OK() || report.Events != 4 {
 		t.Errorf("verify: %+v", report)
 	}
 }
@@ -399,6 +399,21 @@ func TestVerifyDetectsForcedEdits(t *testing.T) {
 			[]string{"DROP TRIGGER visitor_detail_no_update", "UPDATE visitor_detail SET salt = 'salt' WHERE visit_id = '" + id(1) + "'"},
 			"could not be read to its end",
 		},
+		{
+			"an edited NDA text",
+			[]string{"DROP TRIGGER nda_version_no_update", "UPDATE nda_version SET body = 'Tell everyone.' WHERE id = 1"},
+			"the text of NDA version 1 was changed after it was published",
+		},
+		{
+			"an NDA text put in beside the chain",
+			[]string{olderText("Tell everyone.")},
+			"NDA version 2 has no publish event",
+		},
+		{
+			"a deleted NDA text",
+			[]string{"DROP TRIGGER nda_version_no_delete", "DELETE FROM nda_version"},
+			"NDA version 1 has a publish event and its text is gone",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -434,10 +449,10 @@ func TestVerifyAgainstARecordedHead(t *testing.T) {
 		t.Fatalf("the untouched chain: %+v", report)
 	}
 
-	// Someone who can write the file cuts the chain back to its first event.
+	// Someone who can write the file cuts the chain back to its first check-in.
 	// What is left is a whole chain, and Verify alone would pass it.
 	f.raw(t, "DROP TRIGGER event_no_delete",
-		"DELETE FROM event WHERE seq > 1",
+		"DELETE FROM event WHERE seq > 2",
 		"DELETE FROM visitor_detail WHERE visit_id <> '"+id(1)+"'")
 	if report := f.verify(t, nil); !report.OK() {
 		t.Fatalf("the shortened chain by itself: %+v", report.Problems)
@@ -445,6 +460,41 @@ func TestVerifyAgainstARecordedHead(t *testing.T) {
 	report = f.verify(t, &recorded)
 	if report.OK() || *report.Recorded {
 		t.Errorf("against the recorded head: %+v", report)
+	}
+}
+
+// olderText is the statement that stores an NDA text as a release from
+// before the chain held the texts did: the row, and no event.
+func olderText(body string) string {
+	return "INSERT INTO nda_version (body, body_sha256, published_at, published_by) VALUES ('" + body + "', '', '2026-12-01T00:00:00Z', 'admin@example.com')"
+}
+
+// A record from before the chain held the NDA texts gets a publish event for
+// each of them, once, and is held to them from then on.
+func TestRecordNDAs(t *testing.T) {
+	f := fixture{Store: open(t)}
+	ctx := t.Context()
+	f.raw(t, olderText("Keep it confidential."), olderText("Keep it very confidential."))
+	if report := f.verify(t, nil); !report.OK() || report.Events != 0 {
+		t.Fatalf("the record from before: %+v", report)
+	}
+	for _, want := range []int{2, 0} {
+		if texts, err := f.RecordNDAs(ctx, t0); err != nil || texts != want {
+			t.Fatalf("recorded %d texts, %v, want %d", texts, err, want)
+		}
+	}
+	if report := f.verify(t, nil); !report.OK() || report.Events != 2 {
+		t.Errorf("the record afterwards: %+v", report)
+	}
+
+	// A text that comes in beside the chain later is a problem, and no start
+	// makes it a published one.
+	f.raw(t, olderText("Tell everyone."))
+	if texts, err := f.RecordNDAs(ctx, t0); err != nil || texts != 0 {
+		t.Errorf("recorded %d texts, %v, want none", texts, err)
+	}
+	if report := f.verify(t, nil); report.OK() || !strings.Contains(strings.Join(report.Problems, "\n"), "NDA version 3 has no publish event") {
+		t.Errorf("a text beside the chain: %+v", report)
 	}
 }
 
@@ -594,7 +644,7 @@ func TestSnapshotIsAWholeDatabase(t *testing.T) {
 	}
 	defer copied.Close()
 	report, err := copied.Verify(ctx, nil)
-	if err != nil || !report.OK() || report.Events != 1 {
+	if err != nil || !report.OK() || report.Events != 2 {
 		t.Errorf("the snapshot: %+v, %v", report, err)
 	}
 }

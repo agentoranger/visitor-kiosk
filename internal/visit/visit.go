@@ -25,6 +25,9 @@ const (
 	Purge          EventType = "purge"
 	Restore        EventType = "restore"
 	Reset          EventType = "reset"
+	// Publish records a published NDA text. It names the version and holds
+	// the SHA-256 of its text in DetailDigest.
+	Publish EventType = "publish"
 )
 
 // Opens reports whether a visit whose latest event has this type is open.
@@ -53,13 +56,15 @@ type Detail struct {
 // KioskID, NDAVersion, DetailDigest or ReplacedHead means the event has no
 // such value: it is stored and hashed as null.
 type Event struct {
-	Seq          int64
-	VisitID      string
-	Type         EventType
-	Site         string
-	KioskID      int64
-	At           time.Time
-	NDAVersion   int64
+	Seq        int64
+	VisitID    string
+	Type       EventType
+	Site       string
+	KioskID    int64
+	At         time.Time
+	NDAVersion int64
+	// DetailDigest is the digest of the visit's details on a CheckIn event,
+	// and of the NDA text on a Publish event.
 	DetailDigest string
 	// ReplacedHead is set only on Restore and Reset events: the last row
 	// hash of the chain that the restore or reset replaced.

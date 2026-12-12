@@ -96,8 +96,8 @@ func TestExpectedGuests(t *testing.T) {
 		t.Errorf("after midnight: %s", got)
 	}
 
-	// None of it is in the chain: the record holds the two check-ins.
-	if report := f.verify(t, nil); !report.OK() || report.Events != 2 {
+	// None of it is in the chain: the record holds the published text and the two check-ins.
+	if report := f.verify(t, nil); !report.OK() || report.Events != 3 {
 		t.Errorf("the record: %+v", report)
 	}
 }
@@ -155,7 +155,7 @@ func TestStaffCheckOut(t *testing.T) {
 	if closed, err := f.AutoClose(ctx, "NYC", midnight.Add(24*time.Hour), midnight.Add(24*time.Hour)); err != nil || closed != 0 {
 		t.Errorf("closed at midnight: %d, %v", closed, err)
 	}
-	if report := f.verify(t, nil); !report.OK() || report.Events != 2 {
+	if report := f.verify(t, nil); !report.OK() || report.Events != 3 {
 		t.Errorf("the record: %+v", report)
 	}
 }

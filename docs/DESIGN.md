@@ -159,7 +159,7 @@ The record is an append-only event log. Nothing is updated in place.
 | `expected_guest` | Guests a host entered ahead of their visit | id, site code, day, name, company, host, purpose, entered by, entered at |
 | `admin_session` | Signed-in staff. No visit history. | session id hash, user, created, last seen |
 
-Event types: `check_in`, `check_out`, `check_out_undone`, `staff_check_out`, `auto_close`, `purge`, `restore`, `reset`.
+Event types: `check_in`, `check_out`, `check_out_undone`, `staff_check_out`, `auto_close`, `purge`, `restore`, `reset`, `publish`.
 
 There is no `visit` table. A visit is its events: it is open when its latest event is `check_in` or `check_out_undone`. A unique index on the visit id of `check_in` events is what makes check-in idempotent.
 
@@ -167,10 +167,11 @@ Integrity rules (**must**):
 
 - `row_hash` is SHA-256 over `prev_hash` plus the canonical serialization of the row.
 - `detail digest` is SHA-256 over the canonical `visitor_detail` row, so the chain commits to what the guest entered and agreed to. The row carries a salt of 16 random bytes, made by the server at check-in and removed with the row, so that after a purge the digest left in the chain cannot confirm a guess at who visited.
+- Publishing an NDA text stores the `nda_version` row and appends a `publish` event in one transaction. The event names the version and carries the SHA-256 of its text as its digest, so the chain commits to every text a guest agreed to. No text is copied into the chain or into a visit's rows: a check-in names its version by id. A record that holds no `publish` event, which is one made before the chain held the texts or a snapshot of one, gets an event for each of its versions at the next start.
 - Database triggers reject `UPDATE` and `DELETE` on `event` and `nda_version`, and `UPDATE` on `visitor_detail`. A detail row is written once and deleted once.
 - Retention purge deletes the `visitor_detail` row and appends a `purge` event in one transaction, and then empties the write-ahead log into the database file. The chain stays intact and shows that a record existed and was purged on schedule, and with `secure_delete` no byte of either file holds the row.
 - Timestamps are server-side UTC only, displayed in the site's time zone. Client clocks are never trusted.
-- **Verify** checks three things: every link of the chain, the digest of every detail row that still exists against its check-in event, and that every visit without a detail row has a `purge` event. It runs at startup and as an admin action. A failure raises `chain_broken` and never stops the service: the lobby keeps working and new events keep appending.
+- **Verify** checks four things: every link of the chain, the digest of every detail row that still exists against its check-in event, that every visit without a detail row has a `purge` event, and the text of every NDA version against its `publish` event. It runs at startup and as an admin action. A failure raises `chain_broken` and never stops the service: the lobby keeps working and new events keep appending.
 
 What the chain proves: a change to any row is detected unless every later hash is recomputed as well, and someone who can write the database file can do that. So the head of the chain (the last sequence number and its `row_hash`) is recorded where the service cannot rewrite it afterwards: the scheduler writes it to the log once a day, the Verify page shows it, and every printed visit record carries its own row hashes. A rewritten or shortened chain does not contain the heads recorded before it, and Verify takes a recorded head as an optional input and says whether the chain contains it. Once logs are forwarded to the SIEM, the anchor is outside the container with no further work.
 
@@ -502,7 +503,7 @@ Version 1 pushes an alert to no one. An alert is a code in `/healthz`, a banner 
 - **Logging.** The service's log is `/var/log/visitor/visitor.log`, rotated weekly and kept for two years. Fields: time, level, request id, route, status, duration, kiosk id or admin id, visit id. Caddy keeps no access log, since a search's URL can hold a visitor's name. Forwarding to the SIEM is a later addition and must not require code changes.
 - **Retention.** The scheduler purges `visitor_detail` rows older than the configured period, within a minute of their passing it or of the period being shortened. A purged visit's details live on in the scheduled snapshots for seven more days, in a safety copy for up to seven, in any file an admin downloaded, and at the backup destination for as long as that place keeps its own history. The documented retention period has to account for the longest of these, and the destination has to be a place where a file can truly be removed.
 - **Export.** The CSV export of a date range, an Administrator's for every site and a Host's for their own, is the evidence of visitor and physical access logs that an assessment asks for.
-- **NDA changes.** Publishing new NDA text creates a new `nda_version`. Earlier visits keep pointing at the text they actually agreed to.
+- **NDA changes.** Publishing new NDA text creates a new `nda_version` and its `publish` event. Earlier visits keep pointing at the text they actually agreed to.
 - **Tablet replacement.** Revoke the old kiosk in the admin view, enroll the new one with a one-time code. No data moves, because none lives on the tablet.
 - **Certificate.** Issued by the organization's own authority and uploaded on the Certificate page, as whatever files the authority or Windows gave: root's run checks it, installs it as root-owned files that Caddy loads, and starts Caddy again, which takes under a second. The page can also make the key and the signing request, so that no key travels. Renewal is the same upload, once per certificate lifetime.
 

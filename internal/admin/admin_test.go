@@ -917,7 +917,7 @@ func TestVerifyAndTheAlertBanner(t *testing.T) {
 
 	page := f.request("GET", "/admin/verify", session, nil).Body.String()
 	newest, _ := f.store.Head(t.Context())
-	if !strings.Contains(page, newest.Hash) || !strings.Contains(page, "<code>3</code>") {
+	if !strings.Contains(page, newest.Hash) || !strings.Contains(page, "<code>4</code>") {
 		t.Errorf("the page does not show the head: %s", page)
 	}
 
@@ -926,10 +926,10 @@ func TestVerifyAndTheAlertBanner(t *testing.T) {
 		w := f.request("POST", "/admin/verify", session, form)
 		return w.Code, w.Body.String()
 	}
-	if code, body := verify(url.Values{}); code != http.StatusOK || !strings.Contains(body, "The record is whole: 3 events") {
+	if code, body := verify(url.Values{}); code != http.StatusOK || !strings.Contains(body, "The record is whole: 4 events") {
 		t.Errorf("verify: %d %s", code, body)
 	}
-	if code, body := verify(url.Values{"seq": {"2"}, "hash": {" " + strings.ToUpper(head.Hash) + " "}}); code != http.StatusOK || !strings.Contains(body, "It still contains the recorded head") {
+	if code, body := verify(url.Values{"seq": {"3"}, "hash": {" " + strings.ToUpper(head.Hash) + " "}}); code != http.StatusOK || !strings.Contains(body, "It still contains the recorded head") {
 		t.Errorf("verify against a recorded head: %d %s", code, body)
 	}
 	for _, form := range []url.Values{
@@ -947,7 +947,7 @@ func TestVerifyAndTheAlertBanner(t *testing.T) {
 	// cut short since, or so this recorded head says.
 	wrong := strings.Repeat("ab", 32)
 	code, body := verify(url.Values{"seq": {"2"}, "hash": {wrong}})
-	if code != http.StatusOK || !strings.Contains(body, "The record failed its check: 1 problem in 3 events") || !strings.Contains(body, "does not contain the recorded head 2 "+wrong) {
+	if code != http.StatusOK || !strings.Contains(body, "The record failed its check: 1 problem in 4 events") || !strings.Contains(body, "does not contain the recorded head 2 "+wrong) {
 		t.Errorf("verify against a head that is not there: %d %s", code, body)
 	}
 	if list := f.alerts.List(); len(list) != 1 || list[0] != web.ChainBroken {
@@ -977,7 +977,7 @@ func TestVerifyAndTheAlertBanner(t *testing.T) {
 	if slices.Contains(f.alerts.List(), web.ChainBroken) {
 		t.Error("the alert stayed after a Verify that passed")
 	}
-	if !strings.Contains(f.logs.String(), `"events":3,"problems":1`) {
+	if !strings.Contains(f.logs.String(), `"events":4,"problems":1`) {
 		t.Errorf("the verify was not logged with what it found: %s", f.logs)
 	}
 }

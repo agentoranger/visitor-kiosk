@@ -128,10 +128,11 @@ func (r *Report) problem(format string, args ...any) {
 }
 
 // Verify checks the whole record: every link of the chain, the digest of
-// every detail row that still exists against its check-in event, and that
-// every visit without a detail row has a purge event. Given a recorded head,
-// it also says whether the chain still contains it, which is what detects a
-// chain that was rewritten or cut short after the head was recorded.
+// every detail row that still exists against its check-in event, that every
+// visit without a detail row has a purge event, and the text of every NDA
+// version against its publish event. Given a recorded head, it also says
+// whether the chain still contains it, which is what detects a chain that
+// was rewritten or cut short after the head was recorded.
 //
 // A record that cannot be read to its end is a problem of the report like
 // any other: a row that does not decode is a record that was changed, and
@@ -167,6 +168,7 @@ func walk(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
 
 	digests := map[string]string{} // visit id to its check-in's detail digest
 	purged := map[string]bool{}
+	published := map[int64]string{} // NDA version to the digest of its text
 	found := false
 
 	rows, err := tx.QueryContext(ctx, `SELECT `+eventColumns+` FROM event ORDER BY seq`)
@@ -192,6 +194,8 @@ func walk(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
 			digests[ev.VisitID] = ev.DetailDigest
 		case visit.Purge:
 			purged[ev.VisitID] = true
+		case visit.Publish:
+			published[ev.NDAVersion] = ev.DetailDigest
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -232,6 +236,26 @@ func walk(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
 	for _, id := range slices.Sorted(maps.Keys(digests)) {
 		if !present[id] && !purged[id] {
 			report.problem("the details of visit %s are gone and no purge event says why", id)
+		}
+	}
+
+	// A record with no publish event is one from before the chain held the
+	// texts: RecordNDAs gives it its events at the next start.
+	texts, err := ndaDigests(ctx, tx)
+	if err != nil {
+		return report, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(texts)) {
+		switch digest, ok := published[id]; {
+		case !ok && len(published) > 0:
+			report.problem("NDA version %d has no publish event", id)
+		case ok && digest != texts[id]:
+			report.problem("the text of NDA version %d was changed after it was published", id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(published)) {
+		if _, ok := texts[id]; !ok {
+			report.problem("NDA version %d has a publish event and its text is gone", id)
 		}
 	}
 	return report, nil

@@ -193,7 +193,7 @@ func TestStaffCheckAGuestOut(t *testing.T) {
 	if err := f.store.UndoCheckOut(ctx, f.kiosk, id(1), f.now); !errors.Is(err, store.ErrUndo) {
 		t.Errorf("the tablet undid it: %v", err)
 	}
-	if report, err := f.store.Verify(ctx, nil); err != nil || !report.OK() || report.Events != 2 {
+	if report, err := f.store.Verify(ctx, nil); err != nil || !report.OK() || report.Events != 3 {
 		t.Errorf("the record: %+v, %v", report, err)
 	}
 }

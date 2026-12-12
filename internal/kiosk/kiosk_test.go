@@ -297,7 +297,7 @@ func TestOnlyAnEnrolledKioskReachesTheAPI(t *testing.T) {
 	check("a revoked kiosk", f.token)
 
 	report, err := f.store.Verify(t.Context(), nil)
-	if err != nil || report.Events != 1 {
+	if err != nil || report.Events != 2 {
 		t.Errorf("the refused requests wrote events: %d, %v", report.Events, err)
 	}
 }
@@ -378,7 +378,7 @@ func TestCheckInRefuses(t *testing.T) {
 			t.Errorf("%s: %d %+v", tt.name, w.Code, got)
 		}
 	}
-	if report, _ := f.store.Verify(t.Context(), nil); report.Events != 0 {
+	if report, _ := f.store.Verify(t.Context(), nil); report.Events != 1 {
 		t.Errorf("the refused check-ins wrote %d events", report.Events)
 	}
 }
@@ -520,7 +520,7 @@ func TestCheckOutAndUndo(t *testing.T) {
 		t.Errorf("a late undo: %d %s", w.Code, w.Body)
 	}
 	report, err := f.store.Verify(t.Context(), nil)
-	if err != nil || !report.OK() || report.Events != 4 {
+	if err != nil || !report.OK() || report.Events != 5 {
 		t.Errorf("verify: %+v, %v", report, err)
 	}
 }

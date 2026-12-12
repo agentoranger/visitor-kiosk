@@ -298,6 +298,11 @@ func TestRunReplacesTheDatabaseAtStartup(t *testing.T) {
 	if _, err := db.PublishNDA(ctx, "Keep it confidential.", "admin@example.com", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// The record that is replaced holds one event: the text's publishing.
+	old, err := db.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := db.StageReset(ctx, "admin@example.com", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +333,7 @@ func TestRunReplacesTheDatabaseAtStartup(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`"level":"WARN","msg":"the database was replaced","by":"reset","admin":"admin@example.com","replaced_event":0,"replaced_head":"` + strings.Repeat("0", 64) + `","event":1,"head":"`,
+		`"level":"WARN","msg":"the database was replaced","by":"reset","admin":"admin@example.com","replaced_event":1,"replaced_head":"` + old.Hash + `","event":1,"head":"`,
 		// The service starts on the new record: one event, the reset.
 		`"msg":"serving","version":"v1.2.3-abc1234"`, `"events":1`,
 	} {
