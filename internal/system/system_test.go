@@ -340,12 +340,13 @@ func TestWhereARunStands(t *testing.T) {
 	if p := desk.Progress(now); p.Busy || p.Output == "" {
 		t.Errorf("silent without an end: %+v", p)
 	}
-	// Asked for again: the next run is on its way, below what the last wrote.
+	// Asked for again: the next run is on its way, and what the last wrote
+	// is not shown as its own.
 	output("12:00:01 fetch the repository\n12:00:09 "+RunEnded+", well\n", time.Second)
 	if err := desk.UpdateNow(); err != nil {
 		t.Fatal(err)
 	}
-	if p := desk.Progress(now); !p.Busy || !p.Starting || !strings.HasSuffix(p.Output, RunEnded+", well") {
+	if p := desk.Progress(now); !p.Busy || !p.Starting || p.Output != "" {
 		t.Errorf("asked for again: %+v", p)
 	}
 }

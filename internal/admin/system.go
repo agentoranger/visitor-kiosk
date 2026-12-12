@@ -389,10 +389,10 @@ type updatesPage struct {
 	// Notes is what the last run left, and Failed whether it failed.
 	Notes  []string
 	Failed bool
-	// Output is what the run under way, or the last one, wrote as it went,
-	// below the end of what the runs before wrote. Busy is a run that is
-	// under way or about to start: the page then follows it, and offers no
-	// second run. Starting is one that has yet to write a line.
+	// Output is what the run under way, or the last one, wrote as it went.
+	// Busy is a run that is under way or about to start: the page then
+	// follows it, and offers no second run. Starting is one that has yet to
+	// write a line.
 	Output   string
 	Busy     bool
 	Starting bool

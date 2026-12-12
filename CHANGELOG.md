@@ -6,7 +6,7 @@ What each release changed, for whoever runs a kiosk. The newest release is first
 
 ### Added
 
-- **Updates:** the output is a console. It shows a run from the moment Update now is pressed, adds each line as the run writes it, stays at the newest line, and scrolls back past this run to the ones before it. Copy takes its text. A run under way is named beside Last run started, and nothing on the page moves when it starts or ends.
+- **Updates:** the output is a console. It shows a run from the moment Update now is pressed, adds each line as the run writes it, and stays at the newest line. It holds one run: the one under way, or the last. Copy takes its text. A run under way is named beside Last run started, and nothing on the page moves when it starts or ends.
 - **Staff pages:** a button that cannot be taken back asks first: revoking a kiosk, removing a site or an uploaded file, resetting a second factor, publishing an NDA text, dropping a signing request, restarting the service.
 - **Staff pages:** a form with changes asks before it is left behind.
 - **Staff pages:** a Copy button beside the values that are copied by hand: the redirect URI, the backup's public key, the chain head, the certificate's fingerprint, the signing request.
@@ -17,6 +17,7 @@ What each release changed, for whoever runs a kiosk. The newest release is first
 
 - **Sign-in:** what a page asks for by itself does not count as use of the session, so a screen left open still signs out after 30 minutes.
 - **Sign-in and Web server:** the fields of a source that is switched off, and the TLS 1.2 suites while TLS 1.2 is off, are shown dimmed. They are saved as before.
+- **Updates:** Update now, when there is nothing newer, takes as long as Check for updates, about a second. The two go through the same steps, and a check now also asks the service whether it is healthy.
 - **Speed:** the minute's housekeeping no longer takes the database's one writer unless there is something to close or purge, and the Home page counts in the database.
 
 Every staff page works as before in a browser with JavaScript turned off.

@@ -3,7 +3,9 @@
 # schedule on the Updates page says so, with --scheduled, and when an
 # Administrator asks for it there, with --now; provisioning runs it once
 # with --now, and that run is what builds the first release. With --check
-# it only looks: it says what a run would bring, and changes nothing.
+# it only looks: it goes the way a run goes, step for step, says what a run
+# would bring, and changes nothing. So a run that finds nothing newer does
+# what a look does, and takes as long.
 #
 # A release is a folder, /usr/local/lib/visitor/<tag>-<commit>-<go version>,
 # that holds the binary and the four files of deploy/ that the system uses:
@@ -15,8 +17,6 @@
 # notes for a person, and on a line of its own each alert the run raises.
 # Everything it writes as it goes is in a second file there, which the
 # Updates page shows while the run works, and is added to the log at its end.
-# That file keeps the end of the runs before as well, so that the page can
-# be scrolled back past this run to the one that failed last night.
 set -eu
 umask 022
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -28,6 +28,9 @@ work=/var/lib/visitor-build/work
 settings=/etc/visitor/visitor.env
 certificate=/etc/visitor/tls/cert.pem
 mode=${1:-}
+# A look is a run that acts on nothing it finds.
+look=
+[ "$mode" != --check ] || look=1
 repo=$state/repo.git
 url=https://github.com/agentoranger/visitor-kiosk.git
 if [ -f /etc/visitor/repository ]; then
@@ -72,17 +75,10 @@ until flock -n 9; do
 done
 
 # From here on the run writes into a file of its own, which the service
-# reads and the Updates page shows line by line. The runs before stay above
-# this one, cut to their last 128 KiB from a whole line on, and the run's
-# end adds what it wrote itself to the log.
-[ -f "$state/log" ] || : >"$state/log"
-if [ "$(($(wc -c <"$state/log")))" -gt 131072 ]; then
-  tail -c 131072 "$state/log" | sed 1d >"$state/log.new"
-  mv -f "$state/log.new" "$state/log"
-fi
-began=$(($(wc -c <"$state/log")))
+# reads and the Updates page shows line by line. It holds this run and no
+# other, and the run's end adds it to the log.
+: >"$state/log"
 exec >>"$state/log" 2>&1
-[ "$began" = 0 ] || echo
 
 # The outcome. The run counts as failed until it reaches its last line, so
 # a step that stops it needs no handling of its own.
@@ -102,7 +98,7 @@ finish() {
     say "the run did not get past: $step"
   fi
   # A look leaves the outcome of the last run as it is.
-  if [ "$mode" != --check ]; then
+  if [ -z "$look" ]; then
     {
       date '+%Y-%m-%d %H:%M:%S %z'
       printf '%s' "$notes"
@@ -121,7 +117,7 @@ finish() {
   fi
   # The page takes this line for the end of the run.
   say "the run ended, $([ -n "$failed" ] && echo 'failed' || echo 'well')"
-  tail -c "+$((began + 1))" "$state/log" >>/var/log/visitor-update.log
+  cat "$state/log" >>/var/log/visitor-update.log
 }
 trap finish EXIT
 say "the run starts ($*)"
@@ -195,42 +191,37 @@ if [ -z "$host" ] && [ -f "$settings" ]; then
 fi
 [ -n "$host" ] || host=localhost
 
-if [ "$mode" = --check ]; then
-  # A look says what an upgrade of the packages would bring, and brings
-  # nothing.
-  begin 'look for newer packages'
-  apk update
-  apk upgrade --available --simulate
-else
-  # Root's minute run applies what an Administrator asks for about the web
-  # server and starts this run on its schedule. An installation that came
-  # from a release before it gets its line in root's crontab here.
+# Root's minute run applies what an Administrator asks for about the web
+# server and starts this run on its schedule. The first run of an
+# installation gives it its line in root's crontab here.
+if [ -z "$look" ] && ! crontab -l 2>/dev/null | grep -q '/usr/local/bin/visitor system'; then
   begin 'see to the minute run'
-  if ! crontab -l 2>/dev/null | grep -q '/usr/local/bin/visitor system'; then
-    {
-      crontab -l 2>/dev/null || true
-      echo '*	*	*	*	*	/usr/local/bin/visitor system'
-    } | crontab -
-    note 'added the minute run to root'\''s crontab'
-  fi
+  {
+    crontab -l 2>/dev/null || true
+    echo '*	*	*	*	*	/usr/local/bin/visitor system'
+  } | crontab -
+  note 'added the minute run to root'\''s crontab'
+fi
 
-  # The certificate comes first: its alert has to survive a run that stops.
-  begin 'check the certificate'
-  if ! openssl x509 -in "$certificate" -noout -checkend $((30 * 86400)) >/dev/null; then
-    expiring=1
-    note "the certificate ends within 30 days: $(openssl x509 -in "$certificate" -noout -enddate 2>&1)"
-  fi
+# The certificate comes first: its alert has to survive a run that stops.
+begin 'check the certificate'
+if ! openssl x509 -in "$certificate" -noout -checkend $((30 * 86400)) >/dev/null; then
+  expiring=1
+  note "the certificate ends within 30 days: $(openssl x509 -in "$certificate" -noout -enddate 2>&1)"
+fi
 
-  begin 'upgrade the packages'
-  caddy_was=$(sha256sum /usr/sbin/caddy)
-  apk update
-  apk upgrade --available
-  if [ "$(sha256sum /usr/sbin/caddy)" != "$caddy_was" ]; then
-    # Started again here and now: a run that stops further down would leave
-    # the old program serving, and the next run would see nothing to do.
-    note 'the Caddy package changed'
-    rc-service caddy restart 9>&- || true
-  fi
+# A look asks what an upgrade would bring, and brings nothing. Whether an
+# upgrade put another Caddy in the program's place is told by the file, not
+# by reading it: its 60 MB, read twice, cost every run two thirds of a second.
+begin "$([ -n "$look" ] && echo 'look for newer packages' || echo 'upgrade the packages')"
+caddy_was=$(stat -c '%i %s %Y' /usr/sbin/caddy)
+apk update
+apk upgrade --available ${look:+--simulate}
+if [ "$(stat -c '%i %s %Y' /usr/sbin/caddy)" != "$caddy_was" ]; then
+  # Started again here and now: a run that stops further down would leave
+  # the old program serving, and the next run would see nothing to do.
+  note 'the Caddy package changed'
+  rc-service caddy restart 9>&- || true
 fi
 go=$(go env GOVERSION)
 
@@ -294,20 +285,20 @@ if [ -z "$target" ] && [ -z "$running" ]; then
   exit 1
 fi
 
-if [ "$mode" = --check ]; then
-  if [ -z "$target" ]; then
-    say "$running is running, and there is nothing newer"
-  elif [ "$target" = "$running_tag" ]; then
+if [ -z "$target" ]; then
+  begin 'check the service'
+  if ! healthy "${running%-*}"; then
+    note "$running does not answer healthy"
+    exit 1
+  fi
+  note "$running is running, and there is nothing newer to build"
+elif [ -n "$look" ]; then
+  if [ "$target" = "$running_tag" ]; then
     say "$target would be built again, with $go"
   else
     say "$target is there to build: Update now brings it"
   fi
-  step=
-  failed=
-  exit 0
-fi
-
-if [ -n "$target" ]; then
+else
   # Built from a clean export and nothing else: no module is downloaded
   # (GOPROXY=off), no other Go is fetched (GOTOOLCHAIN=local), and with cgo
   # off the build runs no code of the modules it compiles. The build user
@@ -381,16 +372,9 @@ if [ -n "$target" ]; then
     fi
     exit 1
   fi
-else
-  begin 'check the service'
-  if ! healthy "${running%-*}"; then
-    note "$running does not answer healthy"
-    exit 1
-  fi
-  note "$running is running, and there is nothing newer to build"
 fi
 
 # A release that failed stays an alert until a higher one runs: the newest
-# code is not what is serving.
+# code is not what is serving. A look ends with the word a run would.
 step=
 failed=$skipped

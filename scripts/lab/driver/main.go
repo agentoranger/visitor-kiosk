@@ -978,9 +978,6 @@ func updates(admin *browser, version string) {
 		want(time.Now().Before(looked), "the Updates page does not show what the look found:\n%s", p.body)
 		time.Sleep(time.Second)
 	}
-	// The console keeps what the runs before wrote, so the run asked for now
-	// is told by one more line of its own.
-	before := strings.Count(p.body, "upgrade the packages")
 	asked := time.Now()
 	p = admin.post("/admin/updates/run", url.Values{})
 	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Running now"), "asking for an update answers %d: %s", p.StatusCode, p.body)
@@ -988,7 +985,7 @@ func updates(admin *browser, version string) {
 	// shows the run's own lines while it works.
 	for {
 		p = admin.get("/admin/updates")
-		if strings.Count(p.body, "upgrade the packages") > before {
+		if strings.Contains(p.body, "upgrade the packages") {
 			break
 		}
 		want(time.Since(asked) < 20*time.Second, "the update run did not start within seconds:\n%s", p.body)
@@ -1005,7 +1002,7 @@ func updates(admin *browser, version string) {
 		want(time.Now().Before(deadline), "the Updates page does not show the run's outcome:\n%s", p.body)
 		time.Sleep(3 * time.Second)
 	}
-	// The look before the run is still there to scroll back to.
-	want(strings.Contains(p.body, version+" is there to build"), "the console lost what the look before the run wrote:\n%s", p.body)
+	// The console holds one run: what the look before it wrote is gone.
+	want(!strings.Contains(p.body, version+" is there to build"), "the console still shows what the look before the run wrote:\n%s", p.body)
 	say("the Updates page started a run that brought %s", h.Version)
 }

@@ -168,6 +168,15 @@ in_kiosk "$update --now" || no 'the update run fails with nothing to do'
 [ "$(in_kiosk 'grep -c "built v0\.2\.0" /var/log/visitor-update.log')" = 1 ] || no 'v0.2.0 was built a second time'
 in_kiosk 'grep -q "v0\.2\.0 failed here before and is not tried again" /var/log/visitor-update.log' ||
   no 'the run does not say that it left v0.2.0 alone'
+# A look goes the way that run went: it says what the run said, line for
+# line, but for the name of the step that would have upgraded.
+said() {
+  in_kiosk "sed -n -e 1d -e 's/^[0-9-]* [0-9:]* //p' /var/lib/visitor-update/log"
+}
+ran=$(said)
+in_kiosk "$update --check" || no 'a look fails with nothing to do'
+[ "$(said | sed 's/^look for newer packages$/upgrade the packages/')" = "$ran" ] ||
+  no 'a look and a run with nothing to do do not go the same way'
 play health v0.1.0 update_failed
 
 step 'the release that fixes it is asked for on the Updates page, and the alert clears'

@@ -36,9 +36,8 @@
 {{if or .Output .Busy}}
 <section class="card">
 <h2>Update Output</h2>
-<p class="note">What the runs wrote as they went, the newest line last. Scroll back for the runs before.</p>
-<div class="output"><pre id="output" data-tail{{if .Busy}} data-live="1"{{end}}>{{.Output}}{{if .Starting}}{{if .Output}}
-{{end}}Update requested, starting.{{end}}</pre></div>
+<p class="note">What the last run, or the last look, wrote as it went, the newest line last.</p>
+<div class="output"><pre id="output" data-tail{{if .Busy}} data-live="1"{{end}}>{{.Output}}{{if .Starting}}Update requested, starting.{{end}}</pre></div>
 <p class="actions">{{template "copy" "output"}}</p>
 </section>
 {{end}}
