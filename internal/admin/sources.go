@@ -214,17 +214,29 @@ func (h *Handler) ReadDirectory(ctx context.Context) (Directory, error) {
 		return found, err
 	}
 	var errs []error
+	// Sites often name one group: each group is asked once in a read.
+	asked := map[string][]string{}
 	for _, site := range h.settings.Get().Sites {
 		var names []string
 		if group := l.Suggest[site.Code]; l.On && group != "" {
-			people, err := h.sources.Members(ctx, group)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("the names for %s: %w", site.Code, err))
-				continue
+			if _, known := asked[group]; !known {
+				people, err := h.sources.Members(ctx, group)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("the names for %s: %w", site.Code, err))
+					// A directory that stopped answering, or a read that was told
+					// to stop, is not waited for once more for every site.
+					if errors.Is(err, auth.ErrUnavailable) || ctx.Err() != nil {
+						break
+					}
+					continue
+				}
+				list := make([]string, 0, len(people))
+				for _, person := range people {
+					list = append(list, person.Name)
+				}
+				asked[group] = list
 			}
-			for _, person := range people {
-				names = append(names, person.Name)
-			}
+			names = asked[group]
 			found.Suggested = append(found.Suggested, SitePeople{Site: site.Code, People: len(names)})
 		}
 		errs = append(errs, h.store.SetDirectoryPeople(ctx, site.Code, names))

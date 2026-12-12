@@ -45,6 +45,7 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Settings:** the note on the retention period names the US person answer among what a purge takes away.
 - **Tablet:** an email address needs a dot in its domain. One with a dot in its name alone, such as `jane.doe@localhost`, was taken.
 - **Tablet:** a tablet whose enrollment met a problem of the kiosk returns to its own page after a minute. It asked for the form's address again, which answers no plain request.
+- **Sign-in:** a read of the directory asks each group once, however many sites name it, and ends at a directory that stopped answering. It waited for such a directory once more for every site, and held up the minute's other work and a stop of the service meanwhile.
 
 ## v0.11.0 (2026-12-11)
 
