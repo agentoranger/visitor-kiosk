@@ -866,9 +866,11 @@ func answers(kiosk, host string) bool {
 // server starts again on the way, so a request that finds nobody is asked
 // again.
 func (b *browser) applied(path string) {
-	deadline := time.Now().Add(150 * time.Second)
+	// Root's run is there every minute of the day, so the answer is a matter
+	// of seconds.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
-		time.Sleep(3 * time.Second)
+		time.Sleep(time.Second)
 		req, err := http.NewRequest(http.MethodGet, "https://"+kioskHost+path, nil)
 		must(err)
 		resp, err := b.client.Do(req)
@@ -969,6 +971,10 @@ func updates(admin *browser, version string) {
 	// A look names the release that waits, and builds nothing.
 	p = admin.post("/admin/updates/check", url.Values{})
 	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Running now"), "asking for a look answers %d: %s", p.StatusCode, p.body)
+	for asked := time.Now(); !strings.Contains(p.body, "look for newer packages"); p = admin.get("/admin/updates") {
+		want(time.Since(asked) < 20*time.Second, "the look did not start within seconds:\n%s", p.body)
+		time.Sleep(time.Second)
+	}
 	looked := time.Now().Add(2 * time.Minute)
 	for {
 		p = admin.get("/admin/updates")

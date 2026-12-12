@@ -60,6 +60,17 @@ func main() {
 		// Cron gives its jobs a short path, and the web server and the service
 		// manager are not on it.
 		os.Setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+		// What cron starts hands the minute to a process of its own and returns.
+		// Cron starts no job whose last start it has not seen end, and a start
+		// that stayed for its minute was seen to end too late: the run began
+		// every other minute.
+		if len(os.Args) == 2 {
+			if err := apply.System.Start(os.Args[0], "system", "watch"); err != nil {
+				fmt.Fprintln(os.Stderr, "visitor system:", err)
+				os.Exit(1)
+			}
+			return
+		}
 		// The time is this run's own as well as its programs': a run that hangs
 		// would keep the update run's lock, and nothing would ever update again.
 		time.AfterFunc(apply.Limit, func() {
