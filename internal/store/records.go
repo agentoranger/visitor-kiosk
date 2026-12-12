@@ -81,19 +81,7 @@ func (s *Store) NDA(ctx context.Context, id int64) (NDA, error) {
 // NDAs lists every NDA text, the newest first.
 func (s *Store) NDAs(ctx context.Context) ([]NDA, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT `+ndaColumns+` FROM nda_version ORDER BY id DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []NDA
-	for rows.Next() {
-		n, err := scanNDA(rows)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, n)
-	}
-	return list, rows.Err()
+	return collect(rows, err, scanNDA)
 }
 
 // Kiosk is one tablet. A kiosk that is neither enrolled nor revoked is
@@ -212,19 +200,7 @@ func (s *Store) RevokeKiosk(ctx context.Context, id int64, now time.Time) error 
 // Kiosks lists every tablet, the newest first.
 func (s *Store) Kiosks(ctx context.Context) ([]Kiosk, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT `+kioskColumns+` FROM kiosk ORDER BY id DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []Kiosk
-	for rows.Next() {
-		k, err := scanKiosk(rows)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, k)
-	}
-	return list, rows.Err()
+	return collect(rows, err, scanKiosk)
 }
 
 // Snapshot writes a consistent copy of the whole database to a new file. It

@@ -577,19 +577,7 @@ func (s *Store) Visits(ctx context.Context, f Filter) ([]Visit, error) {
 		args = append(args, f.Limit)
 	}
 	rows, err := s.read.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []Visit
-	for rows.Next() {
-		v, err := scanVisit(rows)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, v)
-	}
-	return list, rows.Err()
+	return collect(rows, err, scanVisit)
 }
 
 // Record is everything the record view shows of one visit.

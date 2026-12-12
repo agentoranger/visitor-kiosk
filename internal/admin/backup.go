@@ -92,7 +92,7 @@ func (h *Handler) backupData(r *http.Request) backupPage {
 }
 
 func (h *Handler) backupPage(w http.ResponseWriter, r *http.Request, user store.User) {
-	h.render(w, r, http.StatusOK, "backup", "Backups", user, h.backupData(r))
+	h.render(w, r, http.StatusOK, "backup", user, h.backupData(r))
 }
 
 // saveBackup stores the schedule and the destination. Every field is held
@@ -117,7 +117,7 @@ func (h *Handler) saveBackup(w http.ResponseWriter, r *http.Request, user store.
 	case errors.As(err, &problem):
 		page := h.backupData(r)
 		page.Settings, page.Problem = settings, string(problem)
-		h.render(w, r, http.StatusBadRequest, "backup", "Backups", user, page)
+		h.render(w, r, http.StatusBadRequest, "backup", user, page)
 	case err != nil:
 		h.fail(w, r, err)
 	default:
@@ -135,12 +135,12 @@ func (h *Handler) runBackup(w http.ResponseWriter, r *http.Request, user store.U
 	case errors.Is(err, backup.ErrRunning):
 		page := h.backupData(r)
 		page.Failed = "A backup is running already. Its result will be here when it ends."
-		h.render(w, r, http.StatusConflict, "backup", "Backups", user, page)
+		h.render(w, r, http.StatusConflict, "backup", user, page)
 	case err != nil:
 		web.Note(r.Context(), slog.String("error", err.Error()))
 		page := h.backupData(r)
 		page.Failed = "The backup failed. The reason is below."
-		h.render(w, r, http.StatusInternalServerError, "backup", "Backups", user, page)
+		h.render(w, r, http.StatusInternalServerError, "backup", user, page)
 	default:
 		http.Redirect(w, r, "/admin/backup", http.StatusSeeOther)
 	}
@@ -179,7 +179,7 @@ func (h *Handler) confirmed(r *http.Request, typed string) bool {
 func (h *Handler) unchanged(w http.ResponseWriter, r *http.Request, code int, user store.User, why string) {
 	page := h.backupData(r)
 	page.Refused = why
-	h.render(w, r, code, "backup", "Backups", user, page)
+	h.render(w, r, code, "backup", user, page)
 }
 
 // restore takes an uploaded snapshot. The store checks it and stages it;

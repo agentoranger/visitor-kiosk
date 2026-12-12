@@ -132,22 +132,21 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/expected/{id}", h.api(h.expectedGuest))
 }
 
-// device is an enrolled tablet and its site's time zone.
+// device is an enrolled tablet and the site it stands at.
 type device struct {
 	store.Kiosk
-	zone *time.Location
+	site settings.Site
 }
 
 // midnight returns the start of the site's day. The check-out list and
 // check-out itself reach back no further.
 func (d device) midnight(now time.Time) time.Time {
-	local := now.In(d.zone)
-	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, d.zone)
+	return d.site.Midnight(now)
 }
 
 // day is the site's day, as an expected guest's row names it.
 func (d device) day(now time.Time) string {
-	return now.In(d.zone).Format("2006-01-02")
+	return now.In(d.site.Zone).Format(time.DateOnly)
 }
 
 // device returns the enrolled kiosk a request comes from. A request without
@@ -163,7 +162,7 @@ func (h *Handler) device(r *http.Request) (device, error) {
 		return device{}, store.ErrNotFound
 	}
 	web.Note(r.Context(), slog.Int64("kiosk", k.ID))
-	return device{Kiosk: k, zone: site.Zone}, nil
+	return device{Kiosk: k, site: site}, nil
 }
 
 // failure is the body of every refusal of the API.
@@ -351,7 +350,7 @@ func (h *Handler) open(w http.ResponseWriter, r *http.Request, d device) {
 	body := openVisits{Visits: make([]openVisit, 0, len(list))}
 	for _, v := range list {
 		body.Visits = append(body.Visits, openVisit{
-			ID: v.ID, First: v.First, Initial: v.Initial, At: v.At.In(d.zone).Format("3:04 PM"),
+			ID: v.ID, First: v.First, Initial: v.Initial, At: v.At.In(d.site.Zone).Format("3:04 PM"),
 		})
 	}
 	web.JSON(w, http.StatusOK, body)

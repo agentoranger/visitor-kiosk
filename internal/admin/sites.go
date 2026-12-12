@@ -1,0 +1,121 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/agentoranger/visitor-kiosk/internal/store"
+)
+
+// The Sites page.
+
+type siteRow struct {
+	Site
+	ZoneName string
+	Clock    string // the time there now
+	Tablets  int
+	First    bool
+}
+
+type sitesPage struct {
+	Rows  []siteRow
+	Zones []string
+	notice
+	// The form to add a site, as it was sent when it was refused.
+	Code, Name, Zone string
+}
+
+// zones are the time zones the page offers by name. Any other zone of the
+// time zone database can be typed.
+var zones = []string{
+	"America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage",
+	"Pacific/Honolulu", "America/Toronto", "America/Vancouver", "America/Mexico_City", "America/Sao_Paulo", "America/Bogota",
+	"Europe/London", "Europe/Dublin", "Europe/Lisbon", "Europe/Paris", "Europe/Berlin", "Europe/Madrid", "Europe/Rome",
+	"Europe/Amsterdam", "Europe/Zurich", "Europe/Stockholm", "Europe/Warsaw", "Europe/Athens", "Europe/Helsinki", "Europe/Istanbul",
+	"Africa/Cairo", "Africa/Johannesburg", "Africa/Lagos", "Africa/Nairobi", "Asia/Dubai", "Asia/Riyadh", "Asia/Jerusalem",
+	"Asia/Karachi", "Asia/Kolkata", "Asia/Dhaka", "Asia/Bangkok", "Asia/Singapore", "Asia/Hong_Kong", "Asia/Shanghai",
+	"Asia/Manila", "Asia/Seoul", "Asia/Tokyo", "Australia/Perth", "Australia/Adelaide", "Australia/Brisbane", "Australia/Sydney",
+	"Pacific/Auckland", "UTC",
+}
+
+func (h *Handler) sitesData(r *http.Request) (sitesPage, error) {
+	page := sitesPage{Zones: zones}
+	tablets, err := h.store.Kiosks(r.Context())
+	if err != nil {
+		return page, err
+	}
+	for i, site := range h.settings.Get().Sites {
+		row := siteRow{Site: site, ZoneName: site.Zone.String(), Clock: h.now().In(site.Zone).Format("Mon 3:04 PM MST"), First: i == 0}
+		for _, k := range tablets {
+			if k.Site == site.Code && k.RevokedAt.IsZero() {
+				row.Tablets++
+			}
+		}
+		page.Rows = append(page.Rows, row)
+	}
+	return page, nil
+}
+
+func (h *Handler) showSites(w http.ResponseWriter, r *http.Request, user store.User, code int, fill func(*sitesPage)) {
+	page, err := h.sitesData(r)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if fill != nil {
+		fill(&page)
+	}
+	h.render(w, r, code, "sites", user, page)
+}
+
+func (h *Handler) sitesPage(w http.ResponseWriter, r *http.Request, user store.User) {
+	h.showSites(w, r, user, http.StatusOK, nil)
+}
+
+// saveSite adds a site, or renames one and sets its zone: the form of a
+// site that exists carries its code.
+func (h *Handler) saveSite(w http.ResponseWriter, r *http.Request, user store.User) {
+	code, name, zone := strings.ToUpper(strings.TrimSpace(r.PostFormValue("code"))), r.PostFormValue("name"), r.PostFormValue("zone")
+	_, known := h.site(code)
+	err := h.settings.SaveSite(r.Context(), code, name, zone)
+	if problem, ok := problemOf(err); ok {
+		h.showSites(w, r, user, http.StatusBadRequest, func(p *sitesPage) {
+			p.Problem = problem
+			if !known {
+				p.Code, p.Name, p.Zone = code, name, zone
+			}
+		})
+		return
+	}
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	changed(r, "site "+code)
+	h.showSites(w, r, user, http.StatusOK, func(p *sitesPage) {
+		if known {
+			p.Done = code + " was saved."
+		} else {
+			p.Done = code + " was added. A tablet can now be registered there, and a Host assigned to it."
+		}
+	})
+}
+
+func (h *Handler) removeSite(w http.ResponseWriter, r *http.Request, user store.User) {
+	code := r.PathValue("code")
+	err := h.settings.RemoveSite(r.Context(), code)
+	switch problem, ok := problemOf(err); {
+	case ok:
+		h.showSites(w, r, user, http.StatusConflict, func(p *sitesPage) { p.Problem = problem })
+	case errors.Is(err, store.ErrNotFound):
+		h.say(w, r, http.StatusNotFound, user, "No such site", message{Text: "That site is not there any more.", Link: "/admin/sites", LinkText: "Back to the sites"})
+	case err != nil:
+		h.fail(w, r, err)
+	default:
+		changed(r, "site "+code+" removed")
+		h.showSites(w, r, user, http.StatusOK, func(p *sitesPage) {
+			p.Done = code + " was removed. Its visits stay in the record."
+		})
+	}
+}

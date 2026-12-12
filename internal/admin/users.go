@@ -54,9 +54,8 @@ type userRow struct {
 }
 
 type usersPage struct {
-	Rows    []userRow
-	Problem string
-	Done    string
+	Rows []userRow
+	notice
 	MinPass int
 	// The create form, brought back after a refusal.
 	SignIn, Name, Role string
@@ -103,7 +102,7 @@ func (h *Handler) users(w http.ResponseWriter, r *http.Request, user store.User)
 		h.fail(w, r, err)
 		return
 	}
-	h.render(w, r, http.StatusOK, "users", "Users", user, page)
+	h.render(w, r, http.StatusOK, "users", user, page)
 }
 
 // usersAnswer shows the users page after a change, with what was done or
@@ -124,7 +123,7 @@ func (h *Handler) usersAnswer(w http.ResponseWriter, r *http.Request, user store
 		}
 	}
 	h.raiseDefaultPassword(r)
-	h.render(w, r, code, "users", "Users", user, page)
+	h.render(w, r, code, "users", user, page)
 }
 
 // givenPassword checks and hashes a password an Administrator gives an

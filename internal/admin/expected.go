@@ -49,7 +49,7 @@ func (h *Handler) expectedData(r *http.Request, user store.User) (expectedPage, 
 		return page, nil
 	}
 	first := today(page.Sites[0], h.now())
-	page.First, page.Last = first.Format(dateLayout), first.AddDate(0, 0, aheadDays).Format(dateLayout)
+	page.First, page.Last = first.Format(time.DateOnly), first.AddDate(0, 0, aheadDays).Format(time.DateOnly)
 	page.Form.Day = page.First
 	var sites []string
 	if !user.Administrator() {
@@ -66,7 +66,7 @@ func (h *Handler) expected(w http.ResponseWriter, r *http.Request, user store.Us
 		h.fail(w, r, err)
 		return
 	}
-	h.render(w, r, http.StatusOK, "expected", "Expected guests", user, page)
+	h.render(w, r, http.StatusOK, "expected", user, page)
 }
 
 // The form's fields in the words that start a reason for refusing one.
@@ -97,7 +97,7 @@ func (h *Handler) expect(w http.ResponseWriter, r *http.Request, user store.User
 	case err != nil:
 		problem = "The form is not valid."
 	default:
-		day, err := time.ParseInLocation(dateLayout, form.Day, site.Zone)
+		day, err := time.ParseInLocation(time.DateOnly, form.Day, site.Zone)
 		first := today(site, h.now())
 		if err != nil || day.Before(first) || day.After(first.AddDate(0, 0, aheadDays)) {
 			problem = "The day has to be from today to 90 days ahead."
@@ -110,7 +110,7 @@ func (h *Handler) expect(w http.ResponseWriter, r *http.Request, user store.User
 			return
 		}
 		page.Form, page.Problem = form, problem
-		h.render(w, r, http.StatusBadRequest, "expected", "Expected guests", user, page)
+		h.render(w, r, http.StatusBadRequest, "expected", user, page)
 		return
 	}
 	entered, err := h.store.Expect(r.Context(), store.Expected{

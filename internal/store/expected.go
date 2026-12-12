@@ -63,19 +63,7 @@ func (s *Store) Expect(ctx context.Context, e Expected, now time.Time) (Expected
 
 func (s *Store) expected(ctx context.Context, where string, args ...any) ([]Expected, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT `+expectedColumns+` FROM expected_guest `+where, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []Expected
-	for rows.Next() {
-		e, err := scanExpected(rows)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, e)
-	}
-	return list, rows.Err()
+	return collect(rows, err, scanExpected)
 }
 
 // ExpectedGuests lists the expected guests of the given sites, or of every

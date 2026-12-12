@@ -33,8 +33,7 @@ type sourcesPage struct {
 	// against, as they are stored.
 	Authorities []certs.Info
 
-	Problem string
-	Done    string
+	notice
 	// Found is what a save learned by trying the sources; Warnings is what
 	// it learned that is wrong.
 	Found    []string
@@ -72,7 +71,7 @@ func (h *Handler) sourcesData(settings auth.Settings) sourcesPage {
 }
 
 func (h *Handler) sourcesPage(w http.ResponseWriter, r *http.Request, user store.User) {
-	h.render(w, r, http.StatusOK, "sources", "Sign-in", user, h.sourcesData(h.sources.Settings()))
+	h.render(w, r, http.StatusOK, "sources", user, h.sourcesData(h.sources.Settings()))
 }
 
 // saveSources stores the page's form, and then tries what was turned on, so
@@ -116,7 +115,7 @@ func (h *Handler) saveSources(w http.ResponseWriter, r *http.Request, user store
 		web.Note(ctx, slog.String("refused", string(problem)))
 		page := h.sourcesData(settings)
 		page.Problem = string(problem)
-		h.render(w, r, http.StatusBadRequest, "sources", "Sign-in", user, page)
+		h.render(w, r, http.StatusBadRequest, "sources", user, page)
 		return
 	}
 	if err != nil {
@@ -147,7 +146,7 @@ func (h *Handler) saveSources(w http.ResponseWriter, r *http.Request, user store
 	for _, site := range read.Suggested {
 		page.Found = append(page.Found, fmt.Sprintf("The tablet at %s suggests the %d people of its group, and the Hosts of the site.", site.Site, site.People))
 	}
-	h.render(w, r, http.StatusOK, "sources", "Sign-in", user, page)
+	h.render(w, r, http.StatusOK, "sources", user, page)
 }
 
 // directoryWords says what was wrong with a read of the directory, in

@@ -88,6 +88,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **The theme is data, never a rule.** A colour is seven characters that parse as hex, and every other choice is one of a fixed few words, so the Appearance page is no way to write CSS into every page. A palette nobody could read is refused.
 - **Fixed paths.** The socket and the data directory are not settings: nothing ever sets them to anything else.
 - **The setup checklist can be dismissed.** It goes away by itself once every step is complete, and an installation may leave one out on purpose: no backups in a trial, no retention period where the record is kept for good. Any Administrator dismisses it, for every Administrator, and it does not come back; the notice of backups that are off and the two undecided settings stay on the pages whatever the checklist shows.
+- **The staff pages are one table.** A page's template, title and place in the navigation are a row of `pages` in `internal/admin`, and the navigation is made from it, so a new page is a row, a template and its routes. What a page says about a change, the problem or that it was made, is one embedded type. The helpers that show a page again stay each page's own: each builds its page from different things, and one generic helper would only move that difference into its arguments.
 
 ### The container and root's run
 
@@ -159,8 +160,7 @@ Six direct modules. Each was weighed against writing the thing by hand:
 
 ## For a later round
 
-- Take out the code for an installation from before the minute run.
-- One page struct and helper for the staff pages' "page again with a problem" answers.
+- Move the update script out of root's daily jobs, where its link has been since before the minute run and where the script therefore still has to tell a start by the daily job from a start by root's run. Every installed kiosk has the link there, so the move needs root's run to make the new link first.
 - "Nightly" in comments where the schedule is now an Administrator's.
 - Muted and danger text against each ready-made look, measured in a browser.
 

@@ -14,29 +14,9 @@
   <a class="brand" href="/admin/">{{icon "badge"}}<span><strong>{{.Organization}}</strong><small>Front desk</small></span></a>
   {{if not .Held}}
   <nav aria-label="Staff">
-    <a href="/admin/"{{if eq .Section "home"}} aria-current="page"{{end}}>{{icon "home"}}<span>Home</span></a>
-    <a href="/admin/visits"{{if eq .Section "visits"}} aria-current="page"{{end}}>{{icon "visitor-log"}}<span>Visits</span></a>
-    <a href="/admin/expected"{{if eq .Section "expected"}} aria-current="page"{{end}}>{{icon "expected"}}<span>Expected</span></a>
-    {{if .Administrator}}
-    <h2>Lobby</h2>
-    <a href="/admin/sites"{{if eq .Section "sites"}} aria-current="page"{{end}}>{{icon "location"}}<span>Sites</span></a>
-    <a href="/admin/kiosks"{{if eq .Section "kiosks"}} aria-current="page"{{end}}>{{icon "kiosk"}}<span>Kiosks</span></a>
-    <a href="/admin/nda"{{if eq .Section "nda"}} aria-current="page"{{end}}>{{icon "agreement"}}<span>NDA text</span></a>
-    <h2>Record</h2>
-    <a href="/admin/verify"{{if eq .Section "verify"}} aria-current="page"{{end}}>{{icon "verified"}}<span>Verify</span></a>
-    <a href="/admin/backup"{{if eq .Section "backup"}} aria-current="page"{{end}}>{{icon "backup"}}<span>Backups</span></a>
-    <h2>Access</h2>
-    <a href="/admin/users"{{if eq .Section "users"}} aria-current="page"{{end}}>{{icon "roles"}}<span>Users</span></a>
-    <a href="/admin/sources"{{if eq .Section "sources"}} aria-current="page"{{end}}>{{icon "sso"}}<span>Sign-in</span></a>
-    <h2>Installation</h2>
-    <a href="/admin/settings"{{if eq .Section "settings"}} aria-current="page"{{end}}>{{icon "settings"}}<span>Settings</span></a>
-    <a href="/admin/appearance"{{if eq .Section "appearance"}} aria-current="page"{{end}}>{{icon "branding"}}<span>Appearance</span></a>
-    <h2>System</h2>
-    <a href="/admin/web"{{if eq .Section "web"}} aria-current="page"{{end}}>{{icon "api"}}<span>Web server</span></a>
-    <a href="/admin/certificate"{{if eq .Section "certificate"}} aria-current="page"{{end}}>{{icon "lock"}}<span>Certificate</span></a>
-    <a href="/admin/updates"{{if eq .Section "updates"}} aria-current="page"{{end}}>{{icon "sync"}}<span>Updates</span></a>
-    <a href="/admin/database"{{if eq .Section "database"}} aria-current="page"{{end}}>{{icon "storage"}}<span>Database</span></a>
-    {{end}}
+    {{range .Nav}}{{if or (not .Heading) $.Administrator}}{{with .Heading}}<h2>{{.}}</h2>
+    {{end}}{{range .Links}}<a href="{{.Path}}"{{if eq .Section $.Section}} aria-current="page"{{end}}>{{icon .Icon}}<span>{{.Label}}</span></a>
+    {{end}}{{end}}{{end}}
   </nav>
   {{end}}
   <form class="me" method="post" action="/admin/logout">

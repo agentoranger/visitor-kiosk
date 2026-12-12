@@ -19,8 +19,6 @@ import (
 // shown is how many visits the search page lists. The export has no limit.
 const shown = 500
 
-const dateLayout = "2006-01-02"
-
 // search is the search form as it was sent: the page shows it again, and
 // the export link carries it on.
 type search struct {
@@ -55,14 +53,14 @@ func (h *Handler) filter(r *http.Request, user store.User) (search, store.Filter
 		f.Site, zone = site.Code, site.Zone
 	}
 	if s.From != "" {
-		from, err := time.ParseInLocation(dateLayout, s.From, zone)
+		from, err := time.ParseInLocation(time.DateOnly, s.From, zone)
 		if err != nil {
 			return s, f, errors.New("the first day is not a date")
 		}
 		f.From = from
 	}
 	if s.To != "" {
-		to, err := time.ParseInLocation(dateLayout, s.To, zone)
+		to, err := time.ParseInLocation(time.DateOnly, s.To, zone)
 		if err != nil {
 			return s, f, errors.New("the last day is not a date")
 		}
@@ -83,6 +81,15 @@ type visitRow struct {
 	State    string
 	Ended    string
 	Purged   bool
+}
+
+// visitRow is a visit as a table shows it.
+func (h *Handler) visitRow(v store.Visit) visitRow {
+	return visitRow{
+		ID: v.ID, When: h.when(v.Site, v.CheckedIn), Site: v.Site,
+		Name: v.Detail.Name, Company: v.Detail.Company, USPerson: yesNo(v.Detail.USPerson), Host: v.Detail.Host,
+		State: stateWords(v), Ended: h.when(v.Site, v.Ended), Purged: v.Purged,
+	}
 }
 
 type visitsPage struct {
@@ -115,7 +122,7 @@ func (h *Handler) visits(w http.ResponseWriter, r *http.Request, user store.User
 	page := visitsPage{Search: s, Sites: h.sitesOf(user)}
 	if err != nil {
 		page.Problem = err.Error()
-		h.render(w, r, http.StatusBadRequest, "visits", "Visits", user, page)
+		h.render(w, r, http.StatusBadRequest, "visits", user, page)
 		return
 	}
 	f.Limit = shown + 1
@@ -128,16 +135,12 @@ func (h *Handler) visits(w http.ResponseWriter, r *http.Request, user store.User
 		list, page.More = list[:shown], true
 	}
 	for _, v := range list {
-		page.Rows = append(page.Rows, visitRow{
-			ID: v.ID, When: h.when(v.Site, v.CheckedIn), Site: v.Site,
-			Name: v.Detail.Name, Company: v.Detail.Company, USPerson: yesNo(v.Detail.USPerson), Host: v.Detail.Host,
-			State: stateWords(v), Ended: h.when(v.Site, v.Ended), Purged: v.Purged,
-		})
+		page.Rows = append(page.Rows, h.visitRow(v))
 	}
 	page.Export = "/admin/export.csv?" + url.Values{
 		"from": {s.From}, "to": {s.To}, "site": {s.Site}, "q": {s.Query},
 	}.Encode()
-	h.render(w, r, http.StatusOK, "visits", "Visits", user, page)
+	h.render(w, r, http.StatusOK, "visits", user, page)
 }
 
 // eventRow is one event of a visit, with the hash that chains it.
@@ -230,7 +233,7 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request, user store.User
 		}
 		page.Events = append(page.Events, row)
 	}
-	h.render(w, r, http.StatusOK, "record", "Visit record", user, page)
+	h.render(w, r, http.StatusOK, "record", user, page)
 }
 
 // checkOut closes an open visit for a guest who left without the tablet.

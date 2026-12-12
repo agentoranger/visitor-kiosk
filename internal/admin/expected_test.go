@@ -19,7 +19,7 @@ func (f *fixture) day(ahead int) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.now.In(eastern).AddDate(0, 0, ahead).Format(dateLayout)
+	return f.now.In(eastern).AddDate(0, 0, ahead).Format(time.DateOnly)
 }
 
 func guest(site, day, name string) url.Values {

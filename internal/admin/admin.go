@@ -131,12 +131,13 @@ type Handler struct {
 	alerts          *web.Alerts
 	now             func() time.Time
 	version, static string
-	pages           map[string]*template.Template
+	// templates are the pages, each parsed together with the layout they
+	// share; info is each page's row of the table, and nav the navigation
+	// made from it.
+	templates map[string]*template.Template
+	info      map[string]page
+	nav       []navGroup
 }
-
-// The pages, each parsed together with the layout they share.
-var pageNames = []string{"login", "account", "home", "users", "sources", "visits", "record", "expected", "nda", "kiosks", "verify", "backup",
-	"sites", "settings", "appearance", "web", "certificate", "updates", "database", "message"}
 
 // New returns the staff routes.
 func New(o Options) (*Handler, error) {
@@ -161,14 +162,16 @@ func New(o Options) (*Handler, error) {
 		now:       o.Now,
 		version:   o.Version,
 		static:    "/static/" + o.Version,
-		pages:     map[string]*template.Template{},
+		templates: map[string]*template.Template{},
+		info:      map[string]page{},
+		nav:       navigation(),
 	}
-	for _, name := range pageNames {
-		page, err := template.New("").Funcs(template.FuncMap{"icon": o.Icon}).ParseFS(o.Templates, "admin_layout.html", "admin_"+name+".html")
+	for _, p := range pages {
+		parsed, err := template.New("").Funcs(template.FuncMap{"icon": o.Icon}).ParseFS(o.Templates, "admin_layout.html", "admin_"+p.name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("admin templates: %w", err)
 		}
-		h.pages[name] = page
+		h.templates[p.name], h.info[p.name] = parsed, p
 	}
 	return h, nil
 }
@@ -328,7 +331,9 @@ type view struct {
 	Styles string
 	// Organization is whose installation this is, or what stands in for it.
 	Organization string
-	// Section is the page's place in the navigation.
+	// Nav is the navigation, and Section the entry that is marked: the
+	// page's own, or the one it stands under.
+	Nav     []navGroup
 	Section string
 	// User is the name of whoever is signed in; empty on the pages around
 	// the sign-in.
@@ -362,11 +367,20 @@ var alertWords = map[string]string{
 	web.DirectoryFailed:     "The last read of Active Directory failed. Saving the Sign-in page reads it again and says why.",
 }
 
-// render writes a whole page or, when the template fails, none of it.
-func (h *Handler) render(w http.ResponseWriter, r *http.Request, code int, name, title string, user store.User, page any) {
+// render writes a page under the title the table of pages gives it.
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, code int, name string, user store.User, page any) {
+	h.show(w, r, code, name, h.info[name].title, user, page)
+}
+
+// show writes a whole page or, when the template fails, none of it.
+func (h *Handler) show(w http.ResponseWriter, r *http.Request, code int, name, title string, user store.User, page any) {
 	now := h.settings.Get()
+	section := h.info[name].under
+	if section == "" {
+		section = name
+	}
 	v := view{
-		Title: title, Static: h.static, Styles: "/look/" + now.Look, Organization: now.Headline(), Section: sections[name], Page: page,
+		Title: title, Static: h.static, Styles: "/look/" + now.Look, Organization: now.Headline(), Nav: h.nav, Section: section, Page: page,
 		User: user.Name, Administrator: user.Administrator(), Account: user.SignsInWithAPassword(), Held: h.owes(user),
 	}
 	// The backups and the alerts are an Administrator's to act on.
@@ -378,7 +392,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, code int, name,
 		}
 	}
 	var out bytes.Buffer
-	if err := h.pages[name].ExecuteTemplate(&out, "layout", v); err != nil {
+	if err := h.templates[name].ExecuteTemplate(&out, "layout", v); err != nil {
 		web.Note(r.Context(), slog.String("error", err.Error()))
 		http.Error(w, "The page could not be shown.", http.StatusInternalServerError)
 		return
@@ -399,7 +413,7 @@ type message struct {
 }
 
 func (h *Handler) say(w http.ResponseWriter, r *http.Request, code int, user store.User, title string, m message) {
-	h.render(w, r, code, "message", title, user, m)
+	h.show(w, r, code, "message", title, user, m)
 }
 
 // fail answers 500 and puts the error on the request's log line. The errors

@@ -74,7 +74,7 @@ const userColumns = `u.id, u.source, u.subject, u.name, u.role, u.disabled, u.pa
 	u.totp_key, u.totp_step, u.seen_at,
 	(SELECT group_concat(site, ',') FROM (SELECT site FROM user_site WHERE user_id = u.id ORDER BY site))`
 
-func scanUser(row interface{ Scan(...any) error }) (User, error) {
+func scanUser(row scanner) (User, error) {
 	var (
 		u               User
 		password, sites sql.NullString
@@ -115,19 +115,7 @@ func (s *Store) UserBySubject(ctx context.Context, source, subject string) (User
 func (s *Store) Users(ctx context.Context) ([]User, error) {
 	rows, err := s.read.QueryContext(ctx, "SELECT "+userColumns+` FROM user u
 		ORDER BY u.source <> 'local', u.name COLLATE NOCASE, u.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, u)
-	}
-	return list, rows.Err()
+	return collect(rows, err, scanUser)
 }
 
 // CreateLocalUser makes a local account with a password it has to change at

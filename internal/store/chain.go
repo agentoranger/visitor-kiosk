@@ -246,3 +246,21 @@ func scanDetail(row scanner) (visit.Detail, error) {
 	d.USPerson = us == 1
 	return d, nil
 }
+
+// collect reads every row of a query through scan. It takes the query's
+// own answer, error included, so that a list is asked for in two lines.
+func collect[T any](rows *sql.Rows, err error, scan func(scanner) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []T
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, rows.Err()
+}

@@ -1,0 +1,146 @@
+package admin
+
+import (
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+
+	"github.com/agentoranger/visitor-kiosk/internal/settings"
+	"github.com/agentoranger/visitor-kiosk/internal/web"
+)
+
+// page is one staff page. A new page is a row here, a template and its
+// routes: the title and the navigation are made from this table.
+type page struct {
+	// name is the page's template, admin_<name>.html.
+	name string
+	// title is the page's heading. The message page has none of its own.
+	title string
+	// path and icon are the page's entry in the navigation, when it has
+	// one, and label its words there where they are not the title.
+	path, icon, label string
+	// group is the heading the entry stands under. An entry without one is
+	// every staff member's; the others are an Administrator's.
+	group string
+	// under is the page whose entry is marked while this one shows, where
+	// that is not its own.
+	under string
+}
+
+// The pages, in the order of the navigation.
+var pages = []page{
+	{name: "home", title: "Home", path: "/admin/", icon: "home"},
+	{name: "visits", title: "Visits", path: "/admin/visits", icon: "visitor-log"},
+	{name: "record", title: "Visit record", under: "visits"},
+	{name: "expected", title: "Expected guests", path: "/admin/expected", icon: "expected", label: "Expected"},
+	{name: "sites", title: "Sites", path: "/admin/sites", icon: "location", group: "Lobby"},
+	{name: "kiosks", title: "Kiosks", path: "/admin/kiosks", icon: "kiosk", group: "Lobby"},
+	{name: "nda", title: "NDA text", path: "/admin/nda", icon: "agreement", group: "Lobby"},
+	{name: "verify", title: "Verify", path: "/admin/verify", icon: "verified", group: "Record"},
+	{name: "backup", title: "Backups", path: "/admin/backup", icon: "backup", group: "Record"},
+	{name: "users", title: "Users", path: "/admin/users", icon: "roles", group: "Access"},
+	{name: "sources", title: "Sign-in", path: "/admin/sources", icon: "sso", group: "Access"},
+	{name: "settings", title: "Settings", path: "/admin/settings", icon: "settings", group: "Installation"},
+	{name: "appearance", title: "Appearance", path: "/admin/appearance", icon: "branding", group: "Installation"},
+	{name: "web", title: "Web server", path: "/admin/web", icon: "api", group: "System"},
+	{name: "certificate", title: "Certificate", path: "/admin/certificate", icon: "lock", group: "System"},
+	{name: "updates", title: "Updates", path: "/admin/updates", icon: "sync", group: "System"},
+	{name: "database", title: "Database", path: "/admin/database", icon: "storage", group: "System"},
+	{name: "account", title: "Your account"},
+	{name: "login", title: "Sign in"},
+	{name: "message"},
+}
+
+// navGroup is the entries of the navigation under one heading.
+type navGroup struct {
+	Heading string
+	Links   []navLink
+}
+
+// navLink is one entry: Section is the page it leads to.
+type navLink struct {
+	Section, Path, Icon, Label string
+}
+
+// navigation is the pages' entries, grouped as the table orders them.
+func navigation() []navGroup {
+	var groups []navGroup
+	for _, p := range pages {
+		if p.path == "" {
+			continue
+		}
+		if len(groups) == 0 || groups[len(groups)-1].Heading != p.group {
+			groups = append(groups, navGroup{Heading: p.group})
+		}
+		link := navLink{Section: p.name, Path: p.path, Icon: p.icon, Label: p.label}
+		if link.Label == "" {
+			link.Label = p.title
+		}
+		last := &groups[len(groups)-1]
+		last.Links = append(last.Links, link)
+	}
+	return groups
+}
+
+// notice is what a page says about the change that was just asked of it:
+// what is wrong with it, or that it was made.
+type notice struct {
+	Problem string
+	Done    string
+}
+
+// todo is one thing that is still to be done, with the page it is done on.
+type todo struct {
+	Text     string
+	Link     string
+	LinkText string
+	Done     bool
+}
+
+// undecided is what every Administrator's page says until it is set: the
+// two settings without which the installation does less than it seems to.
+func undecided(now *settings.Current) []todo {
+	var list []todo
+	if len(now.Sites) == 0 {
+		list = append(list, todo{Text: "There is no site yet, so no tablet can be registered and nobody can check in.", Link: "/admin/sites", LinkText: "Add a site"})
+	}
+	if now.Retention == 0 {
+		list = append(list, todo{Text: "No retention period is set, so no visitor's details are ever purged.", Link: "/admin/settings", LinkText: "Decide it"})
+	}
+	return list
+}
+
+// hostName is the name a restore and a reset ask the Administrator to
+// type: the public address's, and until that is set the one this request
+// was sent to.
+func (h *Handler) hostName(r *http.Request) string {
+	if address := h.settings.Get().Address; address != nil {
+		return address.Hostname()
+	}
+	if host, _, err := net.SplitHostPort(r.Host); err == nil {
+		return host
+	}
+	return r.Host
+}
+
+// microsoft reports whether the sign-in page offers Entra ID: the source is
+// on, and there is a public address for Entra ID to send the browser back to.
+func (h *Handler) microsoft() bool {
+	return h.sources.Settings().OIDC.On && h.sources.RedirectURL() != ""
+}
+
+// changed puts a change of the settings on the request's log line.
+func changed(r *http.Request, what string) {
+	web.Note(r.Context(), slog.String("changed", what))
+}
+
+// problemOf returns the words of a change that was not stored, and whether
+// the error was one: anything else is the database's.
+func problemOf(err error) (string, bool) {
+	var problem settings.Problem
+	if errors.As(err, &problem) {
+		return string(problem), true
+	}
+	return "", false
+}

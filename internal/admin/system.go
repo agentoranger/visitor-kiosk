@@ -95,10 +95,9 @@ type webPage struct {
 	// Names is the names, one to a line.
 	Names string
 	// Here is the name this request came under.
-	Here    string
-	Answer  answer
-	Problem string
-	Done    string
+	Here   string
+	Answer answer
+	notice
 }
 
 func (h *Handler) webData(r *http.Request, w system.Web) webPage {
@@ -110,7 +109,7 @@ func (h *Handler) webData(r *http.Request, w system.Web) webPage {
 }
 
 func (h *Handler) webPage(w http.ResponseWriter, r *http.Request, user store.User) {
-	h.render(w, r, http.StatusOK, "web", "Web server", user, h.webData(r, h.system.Request().Web))
+	h.render(w, r, http.StatusOK, "web", user, h.webData(r, h.system.Request().Web))
 }
 
 func (h *Handler) saveWeb(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -125,7 +124,7 @@ func (h *Handler) saveWeb(w http.ResponseWriter, r *http.Request, user store.Use
 	refuse := func(problem string) {
 		page := h.webData(r, wanted)
 		page.Problem = problem
-		h.render(w, r, http.StatusBadRequest, "web", "Web server", user, page)
+		h.render(w, r, http.StatusBadRequest, "web", user, page)
 	}
 	clean, err := wanted.Clean()
 	if problem, ok := certProblem(err); ok {
@@ -163,7 +162,7 @@ func (h *Handler) saveWeb(w http.ResponseWriter, r *http.Request, user store.Use
 			page.Done += " The certificate does not cover " + strings.Join(bare, ", ") + ": a browser warns there until it does."
 		}
 	}
-	h.render(w, r, http.StatusOK, "web", "Web server", user, page)
+	h.render(w, r, http.StatusOK, "web", user, page)
 }
 
 // The Certificate page.
@@ -185,8 +184,7 @@ type certificatePage struct {
 	Organization string
 	Answer       answer
 	Notes        []string
-	Problem      string
-	Done         string
+	notice
 }
 
 func (h *Handler) certificateData(r *http.Request) certificatePage {
@@ -214,7 +212,7 @@ func (h *Handler) showCertificate(w http.ResponseWriter, r *http.Request, user s
 	if fill != nil {
 		fill(&page)
 	}
-	h.render(w, r, code, "certificate", "Certificate", user, page)
+	h.render(w, r, code, "certificate", user, page)
 }
 
 func (h *Handler) certificatePage(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -394,11 +392,10 @@ type updatesPage struct {
 	// Output is what the run under way, or the last one, wrote as it went.
 	// Busy is a run that is under way or about to start: the page then loads
 	// itself again every other second, and offers no second run.
-	Output  string
-	Busy    bool
-	Answer  answer
-	Problem string
-	Done    string
+	Output string
+	Busy   bool
+	Answer answer
+	notice
 }
 
 type hour struct {
@@ -443,7 +440,7 @@ func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request, user store
 	if page.Busy {
 		w.Header().Set("Refresh", "2")
 	}
-	h.render(w, r, http.StatusOK, "updates", "Updates", user, page)
+	h.render(w, r, http.StatusOK, "updates", user, page)
 }
 
 func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -456,7 +453,7 @@ func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store
 	if problem, ok := certProblem(err); ok {
 		page := h.updatesData(wanted)
 		page.Problem = problem
-		h.render(w, r, http.StatusBadRequest, "updates", "Updates", user, page)
+		h.render(w, r, http.StatusBadRequest, "updates", user, page)
 		return
 	}
 	if err != nil {
@@ -469,7 +466,7 @@ func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store
 	if !wanted.Automatic {
 		page.Done = "Automatic updates are off. Nothing is updated, the system's packages included, until someone presses Update now."
 	}
-	h.render(w, r, http.StatusOK, "updates", "Updates", user, page)
+	h.render(w, r, http.StatusOK, "updates", user, page)
 }
 
 // updateNow asks for an update run, and checkForUpdates for a look at what
@@ -507,8 +504,7 @@ type databasePage struct {
 	Checkpoints []int
 	// SizeKB, LogKB and FreeKB are the file's sizes in whole kilobytes.
 	SizeKB, LogKB, FreeKB int64
-	Problem               string
-	Done                  string
+	notice
 }
 
 func (h *Handler) showDatabase(w http.ResponseWriter, r *http.Request, user store.User, code int, fill func(*databasePage)) {
@@ -526,7 +522,7 @@ func (h *Handler) showDatabase(w http.ResponseWriter, r *http.Request, user stor
 	if fill != nil {
 		fill(&page)
 	}
-	h.render(w, r, code, "database", "Database", user, page)
+	h.render(w, r, code, "database", user, page)
 }
 
 func (h *Handler) databasePage(w http.ResponseWriter, r *http.Request, user store.User) {
