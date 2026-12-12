@@ -235,9 +235,12 @@ func (h *Handler) replaced(w http.ResponseWriter, r *http.Request, user store.Us
 		h.fail(w, r, err)
 	default:
 		web.Note(r.Context(), slog.String("staged", kind))
+		again := "Every admin signs in again."
+		if kind == "reset" {
+			again = "Every account is gone with it: sign in as admin with the password password, and choose a new one."
+		}
 		h.say(w, r, http.StatusAccepted, store.User{}, "The database is being replaced", message{
-			Text: "The service restarts now to put the new database in place, and the one it replaces is kept beside it for seven days. " +
-				"Every admin signs in again.",
+			Text: "The service restarts now to put the new database in place, and the one it replaces is kept beside it for seven days. " + again,
 			Link: "/admin/login", LinkText: "Sign in",
 		})
 		h.restart()

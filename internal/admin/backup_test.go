@@ -576,7 +576,7 @@ func TestReset(t *testing.T) {
 	}
 
 	w := f.request("POST", "/admin/backup/reset", session, url.Values{"confirm": {host}})
-	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "The database is being replaced") || f.restarts != 1 {
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "Every account is gone with it") || f.restarts != 1 {
 		t.Fatalf("the reset: %d, %d restarts: %s", w.Code, f.restarts, w.Body)
 	}
 	if !strings.Contains(f.logs.String(), `"admin":"admin@example.com","user":1,"staged":"reset"`) {
