@@ -10,7 +10,7 @@ step() {
 }
 
 step gofmt
-unformatted=$(gofmt -l cmd internal scripts 2>/dev/null || true)
+unformatted=$(gofmt -l cmd internal migrations scripts web 2>/dev/null || true)
 if [ -n "$unformatted" ]; then
   printf 'not formatted:\n%s\n' "$unformatted"
   exit 1

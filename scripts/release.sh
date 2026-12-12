@@ -29,6 +29,13 @@ fi
 
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die 'this is not the branch main'
 [ -z "$(git status --porcelain)" ] || die 'the working tree is not clean'
+
+# A tag carries its tagger's address into a public repository.
+case $(git config user.email) in
+*@users.noreply.github.com) ;;
+*) die 'the tagger is not a GitHub noreply address: set user.email in this repository' ;;
+esac
+
 git fetch --quiet --tags origin main
 head=$(git rev-parse HEAD)
 [ "$head" = "$(git rev-parse origin/main)" ] || die 'main is not level with origin/main'
