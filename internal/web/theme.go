@@ -46,25 +46,34 @@ type Preset struct {
 
 // Presets are the looks the Appearance page offers. The first six are the
 // ones the icon library was drawn with, each with a palette for its other
-// mode.
+// mode. The mode is a choice of its own, which no look brings: each is
+// written here in the mode of a new installation, and taken in the mode
+// that is set.
 var Presets = []Preset{
-	{"Original", Theme{"auto", Palette{"#122B49", "#265DFA", "#FFFFFF"}, Palette{"#F4F7FB", "#7EA2FF", "#0F1B2D"}, 15, "soft", "duotone"}},
-	{"Teal", Theme{"auto", Palette{"#142D35", "#008477", "#F8FFFC"}, Palette{"#EFFBF8", "#69E5D0", "#0F2328"}, 15, "soft", "duotone"}},
-	{"Ember", Theme{"auto", Palette{"#272936", "#CC480F", "#FFFAF3"}, Palette{"#FFF6EC", "#FF9A62", "#1E1F29"}, 15, "soft", "duotone"}},
-	{"Violet", Theme{"auto", Palette{"#281E46", "#7441D5", "#FAF8FF"}, Palette{"#F6F2FF", "#B79BFF", "#1B1530"}, 15, "round", "duotone"}},
-	{"Midnight", Theme{"dark", Palette{"#122B49", "#008477", "#FFFFFF"}, Palette{"#FFFFFF", "#69E5D0", "#122B49"}, 15, "soft", "duotone"}},
-	{"Mono", Theme{"auto", Palette{"#202D3A", "#202D3A", "#FFFFFF"}, Palette{"#F2F4F7", "#F2F4F7", "#16191D"}, 0, "square", "mono"}},
-	{"Forest", Theme{"auto", Palette{"#1B2E22", "#2E7D32", "#FBFDF9"}, Palette{"#EEF7EE", "#81C784", "#132019"}, 15, "soft", "duotone"}},
-	{"Ocean", Theme{"auto", Palette{"#0F2A3D", "#0277BD", "#F7FBFF"}, Palette{"#EAF5FC", "#4FC3F7", "#0B1E2B"}, 15, "soft", "duotone"}},
-	{"Crimson", Theme{"auto", Palette{"#2B1A1D", "#C62828", "#FFFAFA"}, Palette{"#FCEFEF", "#FF8A80", "#241416"}, 15, "soft", "duotone"}},
-	{"Amber", Theme{"auto", Palette{"#2E2413", "#8F5400", "#FFFCF5"}, Palette{"#FFF7E6", "#FFC14D", "#231C10"}, 15, "round", "duotone"}},
-	{"Rose", Theme{"auto", Palette{"#33202B", "#C2185B", "#FFF8FB"}, Palette{"#FFEFF5", "#F48FB1", "#26161E"}, 15, "round", "duotone"}},
-	{"Slate", Theme{"auto", Palette{"#1F2933", "#475569", "#FAFBFC"}, Palette{"#EEF1F4", "#A8B4C4", "#161B22"}, 10, "square", "duotone"}},
+	{"Original", Theme{"light", Palette{"#122B49", "#265DFA", "#FFFFFF"}, Palette{"#F4F7FB", "#7EA2FF", "#0F1B2D"}, 15, "soft", "duotone"}},
+	{"Teal", Theme{"light", Palette{"#142D35", "#008477", "#F8FFFC"}, Palette{"#EFFBF8", "#69E5D0", "#0F2328"}, 15, "soft", "duotone"}},
+	{"Ember", Theme{"light", Palette{"#272936", "#CC480F", "#FFFAF3"}, Palette{"#FFF6EC", "#FF9A62", "#1E1F29"}, 15, "soft", "duotone"}},
+	{"Violet", Theme{"light", Palette{"#281E46", "#7441D5", "#FAF8FF"}, Palette{"#F6F2FF", "#B79BFF", "#1B1530"}, 15, "round", "duotone"}},
+	{"Midnight", Theme{"light", Palette{"#122B49", "#008477", "#FFFFFF"}, Palette{"#FFFFFF", "#69E5D0", "#122B49"}, 15, "soft", "duotone"}},
+	{"Mono", Theme{"light", Palette{"#202D3A", "#202D3A", "#FFFFFF"}, Palette{"#F2F4F7", "#F2F4F7", "#16191D"}, 0, "square", "mono"}},
+	{"Forest", Theme{"light", Palette{"#1B2E22", "#2E7D32", "#FBFDF9"}, Palette{"#EEF7EE", "#81C784", "#132019"}, 15, "soft", "duotone"}},
+	{"Ocean", Theme{"light", Palette{"#0F2A3D", "#0277BD", "#F7FBFF"}, Palette{"#EAF5FC", "#4FC3F7", "#0B1E2B"}, 15, "soft", "duotone"}},
+	{"Crimson", Theme{"light", Palette{"#2B1A1D", "#C62828", "#FFFAFA"}, Palette{"#FCEFEF", "#FF8A80", "#241416"}, 15, "soft", "duotone"}},
+	{"Amber", Theme{"light", Palette{"#2E2413", "#8F5400", "#FFFCF5"}, Palette{"#FFF7E6", "#FFC14D", "#231C10"}, 15, "round", "duotone"}},
+	{"Rose", Theme{"light", Palette{"#33202B", "#C2185B", "#FFF8FB"}, Palette{"#FFEFF5", "#F48FB1", "#26161E"}, 15, "round", "duotone"}},
+	{"Slate", Theme{"light", Palette{"#1F2933", "#475569", "#FAFBFC"}, Palette{"#EEF1F4", "#A8B4C4", "#161B22"}, 10, "square", "duotone"}},
 }
 
-// DefaultTheme is the look of an installation whose Administrator chose none.
+// DefaultTheme is the look of an installation whose Administrator chose
+// none: the first look, light on every device.
 func DefaultTheme() Theme {
 	return Presets[0].Theme
+}
+
+// In returns the theme in a mode.
+func (t Theme) In(mode string) Theme {
+	t.Mode = mode
+	return t
 }
 
 // ParseTheme reads a stored theme. Text that is not a whole, valid theme is

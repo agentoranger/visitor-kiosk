@@ -14,11 +14,14 @@ import (
 // Every look the Appearance page offers can be read, in both of its
 // palettes, and is stored and read back as it is.
 func TestEveryPresetIsAThemeThatCanBeRead(t *testing.T) {
-	if DefaultTheme() != Presets[0].Theme {
-		t.Error("the default is not the first look")
+	if DefaultTheme() != Presets[0].Theme || DefaultTheme().Mode != "light" {
+		t.Error("the default is not the first look, light on every device")
 	}
 	names := map[string]bool{}
 	for _, preset := range Presets {
+		if preset.Theme.Mode != "light" {
+			t.Errorf("%s brings a mode of its own", preset.Name)
+		}
 		if err := preset.Theme.Valid(); err != nil {
 			t.Errorf("%s: %v", preset.Name, err)
 		}
@@ -89,7 +92,7 @@ func TestAThemeIsHeldToItsChoicesAndToContrast(t *testing.T) {
 }
 
 func TestTheThemeAsAStylesheet(t *testing.T) {
-	theme := DefaultTheme()
+	theme := DefaultTheme().In("auto")
 	auto := theme.CSS()
 	for _, want := range []string{
 		":root{color-scheme:light;--ink:#122B49;--accent:#265DFA;--surface:#FFFFFF;",

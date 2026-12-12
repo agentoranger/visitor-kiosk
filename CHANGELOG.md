@@ -25,6 +25,8 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Speed:** the minute's housekeeping opens a write transaction only when there is something to close or purge, and the Home page counts in the database.
 - **Speed:** root's run each minute writes a file only when what it holds would differ. It wrote two of them every minute.
 - **Web server and Certificate:** the time beside a problem of the container's own run is when the problem was first reported, not the last minute.
+- **Appearance:** the mode has a card of its own: Light mode, Dark mode or Follow Device, each saved at once by its button. A ready-made look and the custom theme leave the mode as it is set. An installation whose look was never saved is light on every device from now on; it followed the device before.
+- **Appearance:** shorter words. The buttons read Save theme, Save message, Save background, Upload logo and Replace logo, the logo cards are named for their mode, the fill of an icon is Icon fill opacity, and three explanations are gone.
 - **Every page:** color is spelled that way throughout.
 
 ### Fixed

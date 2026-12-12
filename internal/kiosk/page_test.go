@@ -258,6 +258,9 @@ func TestTheFirstPageShowsWhatWasUploaded(t *testing.T) {
 	if err := f.settings.PutMedia(ctx, media.Background, bytes.NewReader(append([]byte("\x1a\x45\xdf\xa3\x9fB\x82\x84webm"), make([]byte, 32)...))); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.settings.SaveTheme(ctx, web.DefaultTheme().In("auto")); err != nil {
+		t.Fatal(err)
+	}
 	now = f.settings.Get().Media
 	_, body, _ = f.get("/", f.token)
 	for _, want := range []string{

@@ -15,19 +15,20 @@
   </button>
   {{end}}
 </form>
-<p class="note">Choosing one saves it at once, with its own mode, corners and icons.</p>
+</section>
+
+<section class="card">
+<h2>Mode</h2>
+<form method="post" action="/admin/appearance" class="presets">
+  <button name="mode" value="light"{{if eq .Theme.Mode "light"}} class="on" aria-pressed="true"{{end}}>Light mode</button>
+  <button name="mode" value="dark"{{if eq .Theme.Mode "dark"}} class="on" aria-pressed="true"{{end}}>Dark mode</button>
+  <button name="mode" value="auto"{{if eq .Theme.Mode "auto"}} class="on" aria-pressed="true"{{end}}>Follow Device</button>
+</form>
 </section>
 
 <section class="card">
 <h2>Custom Theme</h2>
 <form method="post" action="/admin/appearance" class="stack wide" data-guard>
-  <fieldset>
-    <legend>Mode</legend>
-    <label class="choice"><input type="radio" name="mode" value="auto"{{if eq .Theme.Mode "auto"}} checked{{end}}> Follow each device: light or dark as it is set there</label>
-    <label class="choice"><input type="radio" name="mode" value="light"{{if eq .Theme.Mode "light"}} checked{{end}}> Always light</label>
-    <label class="choice"><input type="radio" name="mode" value="dark"{{if eq .Theme.Mode "dark"}} checked{{end}}> Always dark</label>
-  </fieldset>
-
   <div class="columns">
     <fieldset class="look-light sample">
       <legend>Light</legend>
@@ -56,7 +57,6 @@
       </div>
     </fieldset>
   </div>
-  <p class="note">Ink is the color of text and outlines, accent of everything that can be pressed, and surface of what both lie on. A palette is refused when its ink cannot be read on its surface, a contrast under 4.5, or its accent cannot be seen on it, a contrast under 3.</p>
 
   <fieldset>
     <legend>Style</legend>
@@ -74,11 +74,11 @@
           <option value="mono"{{if eq .Theme.Icons "mono"}} selected{{end}}>One color: ink alone</option>
         </select>
       </label>
-      <label>Strength of the fill inside an icon, 0 to 40 percent <input type="number" name="tint" min="0" max="40" required value="{{.Theme.Tint}}"></label>
+      <label>Icon fill opacity (0-40%) <input type="number" name="tint" min="0" max="40" required value="{{.Theme.Tint}}"></label>
     </div>
   </fieldset>
 
-  <button class="primary">{{icon "save"}}<span>Save the look</span></button>
+  <button class="primary">{{icon "save"}}<span>Save theme</span></button>
 </form>
 </section>
 
@@ -87,7 +87,7 @@
 <form method="post" action="/admin/appearance/welcome" class="stack wide" data-guard>
   <label>The line under the logo on the tablet's first page <input name="welcome" value="{{.Welcome}}" maxlength="200" autocomplete="off"></label>
   <p class="note">Leave it empty for none: the page then shows no line and keeps no room for one.</p>
-  <button class="primary">{{icon "save"}}<span>Save the message</span></button>
+  <button class="primary">{{icon "save"}}<span>Save message</span></button>
 </form>
 </section>
 
@@ -108,7 +108,7 @@
     <label class="choice"><input type="radio" name="background" value="media"{{if eq $.Background "media"}} checked{{end}}> {{if .File.Name}}The picture or video above{{else}}A picture or a video{{end}}</label>
   </fieldset>
   <label>{{if .File.Name}}Another picture or video, to take its place{{else}}The picture or video{{end}} <input type="file" name="file" accept="{{.Accept}}"></label>
-  <button class="primary">{{icon "save"}}<span>Save the background</span></button>
+  <button class="primary">{{icon "save"}}<span>Save background</span></button>
 </form>
 {{else}}
 {{if .File.Name}}
@@ -122,10 +122,9 @@
 <form method="post" action="/admin/appearance/media" enctype="multipart/form-data" class="stack wide">
   <input type="hidden" name="slot" value="{{.Slot}}">
   <label>File <input type="file" name="file" required accept="{{.Accept}}"></label>
-  <button>{{icon "upload"}}<span>{{if .File.Name}}Replace it{{else}}Upload{{end}}</span></button>
+  <button class="primary">{{icon "upload"}}<span>{{if .File.Name}}Replace logo{{else}}Upload logo{{end}}</span></button>
 </form>
 {{end}}
 </section>
 {{end}}</div>
-<p class="note">These files are kept on this installation, beside the database and not in it: a backup does not hold them, and after a rebuild from a backup they are uploaded again.</p>
 {{end}}

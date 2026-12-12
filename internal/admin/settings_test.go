@@ -170,14 +170,14 @@ func TestAppearance(t *testing.T) {
 	session := f.signIn()
 	page := f.request("GET", "/admin/appearance", session, nil).Body.String()
 	for _, want := range []string{`<button name="preset" value="Original" class="on" aria-pressed="true">`, `<button name="preset" value="Mono">`,
-		`name="light_accent" value="#265DFA"`, `value="auto" checked`, `<option value="soft" selected>`, `fill="#69E5D0"`, `class="look-dark sample"`} {
+		`name="light_accent" value="#265DFA"`, `<button name="mode" value="light" class="on" aria-pressed="true">Light mode</button>`, `<button name="mode" value="auto">Follow Device</button>`, `<option value="soft" selected>`, `fill="#69E5D0"`, `class="look-dark sample"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %s", want)
 		}
 	}
 	look := f.settings.Get().Look
 
-	// A ready-made look is taken whole, and the answer is already drawn in it.
+	// A ready-made look is taken at once, and the answer is already drawn in it.
 	w := f.request("POST", "/admin/appearance", session, url.Values{"preset": {"Violet"}})
 	body := w.Body.String()
 	if w.Code != http.StatusOK || !strings.Contains(body, "The look was saved.") || !strings.Contains(body, `value="Violet" class="on"`) {
@@ -191,7 +191,21 @@ func TestAppearance(t *testing.T) {
 		t.Errorf("a look that is none: %d", w.Code)
 	}
 
-	own := url.Values{"mode": {"dark"}, "corners": {"square"}, "icons": {"mono"}, "tint": {"30"},
+	// The mode is a choice of its own: it is saved by its button alone, the
+	// look stays the one it was, and a look chosen afterwards is taken in it.
+	w = f.request("POST", "/admin/appearance", session, url.Values{"mode": {"dark"}})
+	if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, `value="dark" class="on"`) || !strings.Contains(body, `value="Violet" class="on"`) {
+		t.Errorf("choosing a mode: %d", w.Code)
+	}
+	if got := f.settings.Get().Theme; got != web.Presets[3].Theme.In("dark") {
+		t.Errorf("the look after a mode was chosen: %+v", got)
+	}
+	f.request("POST", "/admin/appearance", session, url.Values{"preset": {"Teal"}})
+	if got := f.settings.Get().Theme; got != web.Presets[1].Theme.In("dark") {
+		t.Errorf("a ready-made look changed the mode: %+v", got)
+	}
+
+	own := url.Values{"corners": {"square"}, "icons": {"mono"}, "tint": {"30"},
 		"light_ink": {"#101010"}, "light_accent": {"#0a5c36"}, "light_surface": {"#ffffff"},
 		"dark_ink": {"#f0f0f0"}, "dark_accent": {"#7ee0a8"}, "dark_surface": {"#101414"}}
 	if w := f.request("POST", "/admin/appearance", session, own); w.Code != http.StatusOK {
