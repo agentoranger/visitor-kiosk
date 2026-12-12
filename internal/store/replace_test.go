@@ -138,6 +138,13 @@ func TestStageRestoreRefuses(t *testing.T) {
 		{"a schema with something added", func(t *testing.T, path string) {
 			edit(t, path, "CREATE TABLE extra (id INTEGER PRIMARY KEY)")
 		}, "the table extra does not belong"},
+		// One string, so that the pragma and the trigger are one connection's.
+		{"a trigger under a name SQLite keeps for itself", func(t *testing.T, path string) {
+			edit(t, path, "PRAGMA writable_schema = ON; CREATE TRIGGER sqlite_extra AFTER INSERT ON event BEGIN SELECT 1; END")
+		}, "the trigger sqlite_extra does not belong"},
+		{"an event that cannot be read", func(t *testing.T, path string) {
+			past(t, path, "event_no_update", "UPDATE event SET at = 'never' WHERE seq = 1")
+		}, "failed its check: the record could not be read to its end"},
 		{"an event that was edited", func(t *testing.T, path string) {
 			past(t, path, "event_no_update", "UPDATE event SET site = 'STL' WHERE seq = 1")
 		}, "failed its check: the chain is broken: event 1 was changed after it was written"},

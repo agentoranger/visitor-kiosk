@@ -25,6 +25,7 @@ Every staff page works as before in a browser with JavaScript turned off.
 ### Fixed
 
 - **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The service starts, the banner says that the record failed its check, and Verify names what it could not read.
+- **Restore:** an uploaded file is held to the kiosk's schema in every table, index and trigger, whatever its name. A trigger or an index named like one of SQLite's own was passed over before.
 
 ## v0.11.0 (2026-12-11)
 

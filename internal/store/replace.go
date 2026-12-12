@@ -270,11 +270,13 @@ func check(ctx context.Context, path string) error {
 }
 
 // readSchema lists what a database's schema holds: each table, index and
-// trigger by its kind and name, with the statement that made it. What
-// SQLite keeps there for itself is left out: its statistics table appears
-// once PRAGMA optimize has analyzed anything, and is no part of the record.
+// trigger by its kind and name, with the statement that made it. Only
+// SQLite's two statistics tables are left out, by kind and whole name: they
+// appear once PRAGMA optimize has analyzed anything, and are no part of the
+// record. A name that starts with sqlite_ proves nothing, because whoever
+// holds the file can give a trigger or an index such a name.
 func readSchema(ctx context.Context, db *sql.DB) (map[string]string, error) {
-	rows, err := db.QueryContext(ctx, "SELECT type, name, COALESCE(sql, '') FROM sqlite_schema WHERE name NOT LIKE 'sqlite~_%' ESCAPE '~'")
+	rows, err := db.QueryContext(ctx, "SELECT type, name, COALESCE(sql, '') FROM sqlite_schema WHERE NOT (type = 'table' AND name IN ('sqlite_stat1', 'sqlite_stat4'))")
 	if err != nil {
 		return nil, err
 	}
