@@ -103,7 +103,6 @@ https://dl-cdn.alpinelinux.org/alpine/latest-stable/community
 EOF
 put "$scratch" /etc/apk/repositories root:root 0644
 apk update --quiet
-apk upgrade --available --quiet
 
 # Caddy serves, Go and git build each release, the SSH and SMB clients carry
 # the backups an admin may set up, curl and openssl are the update run's
@@ -114,6 +113,9 @@ for package in caddy go git openssh-client-default openssh-keygen samba-client \
   apk info --quiet --installed "$package" || missing="$missing $package"
 done
 if [ -n "$missing" ]; then
+  # A package is added to a system that is current. Where none is missing,
+  # the update run this ends with is what upgrades.
+  apk upgrade --available --quiet
   # shellcheck disable=SC2086
   apk add --quiet $missing
   changed "installed the packages:$missing"
@@ -131,7 +133,8 @@ if ! getent passwd visitor >/dev/null; then
   changed 'made the user visitor'
 fi
 if ! getent passwd visitor-build >/dev/null; then
-  addgroup -S visitor-build
+  # The group may be there from a run that was cut short after it.
+  getent group visitor-build >/dev/null || addgroup -S visitor-build
   adduser -S -D -H -h /var/lib/visitor-build -s /sbin/nologin -G visitor-build \
     -g 'Visitor kiosk build' visitor-build
   changed 'made the user visitor-build'
