@@ -205,7 +205,7 @@ func TestTheSourcesPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	started, err := auth.New(auth.Options{Root: root, RedirectURL: origin + "/admin/callback"})
+	started, err := auth.New(auth.Options{Root: root, Redirect: func() string { return origin + "/admin/callback" }})
 	if err != nil || started.Fault() != nil || !reflect.DeepEqual(started.Settings(), f.sources.Settings()) || !started.Settings().RequireFactor || !started.HasPassword() {
 		t.Errorf("the settings a start reads: %+v, %v", started, err)
 	}

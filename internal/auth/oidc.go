@@ -30,7 +30,7 @@ func NewLogin() Login {
 // cannot be reached. A failure is not kept; the next sign-in tries again.
 func (s *Sources) discover(ctx context.Context) (*oidc.Provider, *oauth2.Config, OIDC, error) {
 	s.mu.Lock()
-	o, provider, secret, redirect := s.settings.OIDC, s.provider, s.secret(secretFile), s.redirect
+	o, provider, secret, redirect := s.settings.OIDC, s.provider, s.secret(secretFile), s.redirect()
 	s.mu.Unlock()
 	if !o.On {
 		return nil, nil, o, ErrOff

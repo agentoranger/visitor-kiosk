@@ -629,7 +629,7 @@ func TestReset(t *testing.T) {
 		}
 	}
 	// The backups go on as they were set.
-	again, err := backup.New(backup.Options{Root: mustRoot(t, f.dir), Snapshot: s.Snapshot, Run: f.program, Zone: f.now.Location()})
+	again, err := backup.New(backup.Options{Root: mustRoot(t, f.dir), Snapshot: s.Snapshot, Run: f.program, Zone: f.now.Location})
 	if err != nil {
 		t.Fatal(err)
 	}

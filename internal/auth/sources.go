@@ -128,8 +128,9 @@ type Identity struct {
 type Options struct {
 	// Root is the data directory.
 	Root *os.Root
-	// RedirectURL is this service's /admin/callback, as registered.
-	RedirectURL string
+	// Redirect returns this service's /admin/callback, as registered. It is
+	// asked at every use, so it follows the public address; nil is none.
+	Redirect func() string
 	// Client makes the requests to Entra ID; one with a timeout when nil.
 	Client *http.Client
 }
@@ -138,7 +139,7 @@ type Options struct {
 // Active Directory. The local accounts need no setting up and are not here.
 type Sources struct {
 	root     *os.Root
-	redirect string
+	redirect func() string
 	client   *http.Client
 
 	// fault is why the stored settings were not taken at startup, if they
@@ -154,7 +155,10 @@ type Sources struct {
 
 // New reads the stored settings, or starts with both sources off.
 func New(o Options) (*Sources, error) {
-	s := &Sources{root: o.Root, redirect: o.RedirectURL, client: o.Client}
+	s := &Sources{root: o.Root, redirect: o.Redirect, client: o.Client}
+	if s.redirect == nil {
+		s.redirect = func() string { return "" }
+	}
 	if s.client == nil {
 		s.client = &http.Client{Timeout: 15 * time.Second}
 	}
@@ -197,17 +201,7 @@ func (s *Sources) Settings() Settings {
 // RedirectURL is the address to register with Entra ID: this service's
 // /admin/callback at its public address, and empty while that is not set.
 func (s *Sources) RedirectURL() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.redirect
-}
-
-// SetRedirect takes the callback address of a public address that an
-// Administrator set or changed.
-func (s *Sources) SetRedirect(address string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.redirect = address
+	return s.redirect()
 }
 
 // secret reads one of the two secrets. Nothing outside this package gets it.

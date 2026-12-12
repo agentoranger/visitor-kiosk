@@ -40,14 +40,9 @@ func TestANewInstallationHasNothingSetAndSaysSo(t *testing.T) {
 	}
 }
 
-func TestAChangeIsReadBackAndToldToWhoeverAsked(t *testing.T) {
+func TestAChangeIsReadBack(t *testing.T) {
 	ctx := t.Context()
 	live, db := load(t)
-	var told []*Current
-	live.OnChange(func(c *Current) { told = append(told, c) })
-	if len(told) != 1 || told[0] != live.Get() {
-		t.Fatal("whoever asks to be told is told of the settings as they are")
-	}
 	before := live.Get()
 
 	if err := live.SaveSite(ctx, "NYC", "", "America/New_York"); err != nil {
@@ -60,9 +55,6 @@ func TestAChangeIsReadBackAndToldToWhoeverAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := live.Get()
-	if len(told) != 4 || told[3] != now {
-		t.Errorf("told %d times", len(told))
-	}
 	// The settings of a moment are never changed: a reader that holds one
 	// goes on with it.
 	if len(before.Sites) != 0 || before.Organization != "" {

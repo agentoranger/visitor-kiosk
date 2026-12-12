@@ -70,6 +70,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 
 ### Settings and the look
 
+- **Whoever needs a setting asks for it.** The settings of a moment sit behind one atomic pointer, and a reader takes them as it needs them. The sign-in sources and the backups, which import nothing of the settings, are given a function to ask with. A notifier that pushed two values into them was a second way to learn of a change, with one subscriber.
 - **One rule for a line of typed text.** A guest's fields, a tablet's label, a site's and the organization's name, the welcome line and an account's display name are trimmed, their inner space made one, and held to valid text of printable characters by the same function. The rule stood five times, and three of the copies took a control character into text that the tablet and the staff pages show. `settings` imports `visit` for it, the package it already reached through `store`.
 - **Nothing is required to start.** A service cannot refuse to start for want of settings that are set on its own pages. The settings file remains as provisioning's seed, read once: the database remembers which of its three values were ever set, since a file read at every start brought back a retention period an Administrator had cleared, and the purge ran within the minute.
 - **A reset keeps the sites, the settings and the look.** How the installation is set up is not test data.

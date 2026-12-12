@@ -213,7 +213,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 
 	// The sign-in sources an Administrator set up. Settings that are not
 	// whole leave both off and stop nothing: the local accounts sign in.
-	sources, err := auth.New(auth.Options{Root: root})
+	sources, err := auth.New(auth.Options{Root: root, Redirect: func() string { return live.Get().Callback() }})
 	if err != nil {
 		return err
 	}
@@ -221,18 +221,13 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 		logger.Error("the stored sign-in sources were not taken, and both are off", slog.String("error", err.Error()))
 	}
 
-	// The schedule's time of day is read on the clock of the first site.
-	backups, err := backup.New(backup.Options{Root: root, Snapshot: db.Snapshot, Zone: live.Get().Zone()})
+	// The schedule's time of day is read on the clock of the first site, as
+	// the settings name it at that moment.
+	backups, err := backup.New(backup.Options{Root: root, Snapshot: db.Snapshot, Zone: func() *time.Location { return live.Get().Zone() }})
 	if err != nil {
 		return err
 	}
 	alerts.Set(web.BackupFailed, backups.Failed())
-	// The address Entra ID answers to and the clock of the schedule follow
-	// every change of the settings.
-	live.OnChange(func(c *settings.Current) {
-		sources.SetRedirect(c.Callback())
-		backups.SetZone(c.Zone())
-	})
 
 	// What an Administrator asks of the container goes through a folder of
 	// the data directory, and root's answers come back beside the update

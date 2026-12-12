@@ -211,9 +211,10 @@ type Options struct {
 	Root *os.Root
 	// Snapshot writes a consistent copy of the database to a new file.
 	Snapshot func(ctx context.Context, path string) error
-	// Zone is the time zone the schedule's time of day is read in, and the
-	// one the weekday of a snapshot's name is counted in.
-	Zone *time.Location
+	// Zone returns the time zone the schedule's time of day is read in, and
+	// the one the weekday of a snapshot's name is counted in. It is asked at
+	// every use, so it follows the first site.
+	Zone func() *time.Location
 	// Run starts the programs; Exec unless a test stands in for them.
 	Run Runner
 }
@@ -222,7 +223,7 @@ type Options struct {
 type Service struct {
 	root     *os.Root
 	snapshot func(ctx context.Context, path string) error
-	zone     *time.Location
+	zone     func() *time.Location
 	run      Runner
 
 	// running is held by the one backup that runs.
@@ -233,23 +234,12 @@ type Service struct {
 	last     Result
 }
 
-// SetZone takes the zone of a first site that an Administrator added or
-// changed.
-func (s *Service) SetZone(zone *time.Location) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.zone = zone
-}
-
-func (s *Service) where() *time.Location {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.zone
-}
-
 // New reads the stored settings, or starts with everything off.
 func New(o Options) (*Service, error) {
 	s := &Service{root: o.Root, snapshot: o.Snapshot, zone: o.Zone, run: o.Run}
+	if s.zone == nil {
+		s.zone = func() *time.Location { return time.UTC }
+	}
 	if s.run == nil {
 		s.run = Exec
 	}
@@ -515,8 +505,8 @@ func (s *Service) Due(now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	local := now.In(s.zone)
-	slot := time.Date(local.Year(), local.Month(), local.Day(), at.Hour(), at.Minute(), 0, 0, s.zone)
+	local := now.In(s.zone())
+	slot := time.Date(local.Year(), local.Month(), local.Day(), at.Hour(), at.Minute(), 0, 0, local.Location())
 	if slot.After(now) {
 		slot = slot.AddDate(0, 0, -1)
 	}
@@ -537,7 +527,7 @@ func (s *Service) Run(ctx context.Context, now time.Time) error {
 	defer s.running.Unlock()
 
 	settings := s.Settings()
-	name := FileName(now.In(s.where()))
+	name := FileName(now.In(s.zone()))
 	err := s.backUp(ctx, settings, name)
 	// A run that was told to stop, by the service's stop or by a browser that
 	// left, did not fail: nothing is kept of it, and the backup is still due.

@@ -59,7 +59,7 @@ func (f *fixture) open() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	s, err := New(Options{Root: f.root, Zone: zone, Snapshot: f.snapshot, Run: f.run})
+	s, err := New(Options{Root: f.root, Zone: func() *time.Location { return zone }, Snapshot: f.snapshot, Run: f.run})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestSnapshotsAreNamedForTheWeekday(t *testing.T) {
 
 	// The weekday is the site's: late on Thursday evening in New York is
 	// already Friday in UTC.
-	if got := FileName(time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC).In(f.zone)); got != "visitor-thursday.db" {
+	if got := FileName(time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC).In(f.zone())); got != "visitor-thursday.db" {
 		t.Errorf("the name late in the evening: %s", got)
 	}
 

@@ -15,7 +15,7 @@ func sourcesIn(t *testing.T, dir string) *Sources {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	s, err := New(Options{Root: root, RedirectURL: "https://visitor.example.com/admin/callback"})
+	s, err := New(Options{Root: root, Redirect: func() string { return "https://visitor.example.com/admin/callback" }})
 	if err != nil {
 		t.Fatal(err)
 	}

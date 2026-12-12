@@ -187,8 +187,7 @@ type Live struct {
 	media   *media.Library
 	current atomic.Pointer[Current]
 
-	mu      sync.Mutex // one change at a time
-	changed []func(*Current)
+	mu sync.Mutex // one change at a time
 }
 
 // Load reads the settings. build is the build's version, which is part of
@@ -202,15 +201,6 @@ func Load(ctx context.Context, db Store, build string) (*Live, error) {
 // Get returns the settings of this moment.
 func (l *Live) Get() *Current {
 	return l.current.Load()
-}
-
-// OnChange registers what is told of every change, and tells it of the
-// settings as they are now.
-func (l *Live) OnChange(tell func(*Current)) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.changed = append(l.changed, tell)
-	tell(l.Get())
 }
 
 // reload reads the database into a new Current.
@@ -264,9 +254,6 @@ func (l *Live) reload(ctx context.Context) error {
 	}
 	c.Look = web.Look(l.build, c.Theme.String(), c.Organization, c.Welcome, c.Media.Logo.Name, c.Media.LogoDark.Name, c.Media.Background.Name, c.Background, c.Backdrop)
 	l.current.Store(c)
-	for _, tell := range l.changed {
-		tell(c)
-	}
 	return nil
 }
 

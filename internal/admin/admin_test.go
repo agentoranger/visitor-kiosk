@@ -115,12 +115,12 @@ func setup(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	f.backups, err = backup.New(backup.Options{Root: root, Snapshot: s.Snapshot, Zone: eastern, Run: f.program})
+	f.backups, err = backup.New(backup.Options{Root: root, Snapshot: s.Snapshot, Zone: func() *time.Location { return eastern }, Run: f.program})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Entra ID is on, with the stand-in as its provider and two app roles.
-	f.sources, err = auth.New(auth.Options{Root: root, RedirectURL: origin + "/admin/callback", Client: f.idp.Client()})
+	f.sources, err = auth.New(auth.Options{Root: root, Redirect: func() string { return origin + "/admin/callback" }, Client: f.idp.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
