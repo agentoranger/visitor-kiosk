@@ -968,11 +968,11 @@ func updates(admin *browser, version string) {
 	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Nothing is updated"), "turning the schedule off answers %d", p.StatusCode)
 	// A look names the release that waits, and builds nothing.
 	p = admin.post("/admin/updates/check", url.Values{})
-	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "A run is under way"), "asking for a look answers %d: %s", p.StatusCode, p.body)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Running now"), "asking for a look answers %d: %s", p.StatusCode, p.body)
 	looked := time.Now().Add(2 * time.Minute)
 	for {
 		p = admin.get("/admin/updates")
-		if strings.Contains(p.body, version+" is there to build") && !strings.Contains(p.body, "A run is under way") {
+		if strings.Contains(p.body, version+" is there to build") && !strings.Contains(p.body, "Running now") {
 			break
 		}
 		want(time.Now().Before(looked), "the Updates page does not show what the look found:\n%s", p.body)
@@ -983,7 +983,7 @@ func updates(admin *browser, version string) {
 	before := strings.Count(p.body, "upgrade the packages")
 	asked := time.Now()
 	p = admin.post("/admin/updates/run", url.Values{})
-	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "A run is under way"), "asking for an update answers %d: %s", p.StatusCode, p.body)
+	want(p.StatusCode == http.StatusOK && strings.Contains(p.body, "Running now"), "asking for an update answers %d: %s", p.StatusCode, p.body)
 	// Root's run takes it within seconds, not at the next minute, and the page
 	// shows the run's own lines while it works.
 	for {

@@ -394,7 +394,7 @@ func TestTheUpdatesPage(t *testing.T) {
 			}
 		}
 	}
-	follows("asked for", "A run is under way", `data-live="1">Update requested, starting.</pre>`)
+	follows("asked for", `<strong class="running" role="status">Running now</strong>`, `data-live="1">Update requested, starting.</pre>`)
 	if w = f.request("POST", "/admin/updates/check", session, url.Values{}); w.Code != http.StatusSeeOther || f.system.Request().Serial != after.Serial {
 		t.Errorf("a look while a run is asked for: %d", w.Code)
 	}
@@ -416,7 +416,7 @@ func TestTheUpdatesPage(t *testing.T) {
 	} {
 		write()
 		w = f.request("GET", "/admin/updates", session, nil)
-		if strings.Contains(w.Body.String(), reload) || strings.Contains(w.Body.String(), "data-live") || strings.Contains(w.Body.String(), "A run is under way") ||
+		if strings.Contains(w.Body.String(), reload) || strings.Contains(w.Body.String(), "data-live") || strings.Contains(w.Body.String(), "Running now") ||
 			!strings.Contains(w.Body.String(), "fetch the repository") || strings.Contains(w.Body.String(), " disabled>") {
 			t.Errorf("a run that %s is still followed, or its output is gone", what)
 		}

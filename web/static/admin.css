@@ -771,6 +771,12 @@ dl {
   gap: .5rem 1.2rem;
 }
 
+/* A run that is under way is said where its start is, in the one strong
+   colour of the page, so that nothing moves when it begins or ends. */
+.running {
+  color: var(--danger);
+}
+
 dt {
   color: var(--muted);
 }

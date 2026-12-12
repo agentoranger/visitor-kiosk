@@ -2,8 +2,7 @@
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
 <div class="cards" id="run"{{if .Busy}} data-live="1"{{end}}>
-{{if .Busy}}<p class="notice" role="status">A run is under way. What it writes is below, as it writes it.</p>
-{{else}}{{template "answer" .Answer}}{{end}}
+{{if not .Busy}}{{template "answer" .Answer}}{{end}}
 
 <div class="columns">
 <section class="card">
@@ -11,7 +10,7 @@
 <dl>
   <dt>Release</dt><dd><code>{{.Version}}</code></dd>
   <dt>Next scheduled run</dt><dd>{{if .Next}}{{.Next}}, or up to half an hour later{{else}}None is scheduled{{end}}</dd>
-  {{with .Started}}<dt>Last run started</dt><dd>{{.}}</dd>{{end}}
+  <dt>Last run started</dt><dd>{{if .Busy}}<strong class="running" role="status">Running now</strong>{{else if .Started}}{{.Started}}{{else}}Not yet{{end}}</dd>
 </dl>
 <p class="note">An update run upgrades the system's packages, the web server among them, and then builds the newest release from the repository and starts it. A release that does not answer healthy is taken out again by the same run. Check for updates only looks, and changes nothing.</p>
 <div class="actions">
