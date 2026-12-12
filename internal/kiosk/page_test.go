@@ -6,7 +6,7 @@ import (
 	"image"
 	"image/png"
 	"net/http"
-	"path/filepath"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -207,7 +207,12 @@ func TestTheFirstPageShowsWhatWasUploaded(t *testing.T) {
 		}
 	}
 
-	library, err := media.Open(filepath.Join(t.TempDir(), "media"))
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	library, err := media.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}

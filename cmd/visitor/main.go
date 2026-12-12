@@ -192,7 +192,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string, b
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
-	library, err := media.Open(filepath.Join(p.data, "media"))
+	library, err := media.Open(root)
 	if err != nil {
 		return err
 	}

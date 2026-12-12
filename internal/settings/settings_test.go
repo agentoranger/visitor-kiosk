@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -261,7 +262,12 @@ func TestTheWelcomeAndTheMediaAreShownAndRenameTheLook(t *testing.T) {
 	if err := live.PutMedia(ctx, media.Logo, strings.NewReader(logo)); !errors.As(err, &problem) {
 		t.Errorf("a file without a library: %v", err)
 	}
-	library, err := media.Open(filepath.Join(t.TempDir(), "media"))
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	library, err := media.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}

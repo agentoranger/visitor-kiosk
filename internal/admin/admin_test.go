@@ -131,7 +131,7 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	library, err := media.Open(filepath.Join(f.dir, "media"))
+	library, err := media.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}

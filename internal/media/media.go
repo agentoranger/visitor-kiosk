@@ -11,6 +11,7 @@ package media
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -24,7 +25,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -126,9 +126,13 @@ func limit(slot string, k kind) (int64, string) {
 	}
 }
 
-// Library is the folder and what is in it.
+// home is the library's folder in the data directory.
+const home = "media"
+
+// Library is the folder and what is in it. Every file is reached through the
+// data directory's root.
 type Library struct {
-	dir string
+	root *os.Root
 
 	mu    sync.RWMutex
 	files map[string]File
@@ -136,32 +140,32 @@ type Library struct {
 
 // Open reads the folder, which it makes when it is not there. What an
 // upload that never finished left behind is removed.
-func Open(dir string) (*Library, error) {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+func Open(root *os.Root) (*Library, error) {
+	if err := root.MkdirAll(home, 0o750); err != nil {
 		return nil, fmt.Errorf("media: %w", err)
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := fs.ReadDir(root.FS(), home)
 	if err != nil {
 		return nil, fmt.Errorf("media: %w", err)
 	}
-	l := &Library{dir: dir, files: map[string]File{}}
+	l := &Library{root: root, files: map[string]File{}}
 	for _, entry := range entries {
-		path := filepath.Join(dir, entry.Name())
+		path := home + "/" + entry.Name()
 		slot, ext, _ := strings.Cut(entry.Name(), ".")
 		k, known := kinds[ext]
 		if _, ok := places[slot]; !ok || !known || !entry.Type().IsRegular() {
 			if strings.HasPrefix(entry.Name(), uploadPrefix) {
-				_ = os.Remove(path)
+				_ = root.Remove(path)
 			}
 			continue
 		}
 		if _, twice := l.files[slot]; twice {
 			// A replacement that stopped between its two steps: one file
 			// per place, and the other goes.
-			_ = os.Remove(path)
+			_ = root.Remove(path)
 			continue
 		}
-		file, err := os.Open(path)
+		file, err := root.Open(path)
 		if err != nil {
 			return nil, fmt.Errorf("media: %w", err)
 		}
@@ -200,12 +204,13 @@ func (l *Library) Put(slot string, upload io.Reader) (File, error) {
 	if l == nil || !ok {
 		return File{}, Problem("There is no such place for a file.")
 	}
-	tmp, err := os.CreateTemp(l.dir, uploadPrefix+"*")
+	name := home + "/" + uploadPrefix + rand.Text()
+	tmp, err := l.root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return File{}, fmt.Errorf("media: %w", err)
 	}
 	// After the rename there is nothing under this name to remove.
-	defer os.Remove(tmp.Name())
+	defer l.root.Remove(name)
 	defer tmp.Close()
 
 	sum := sha256.New()
@@ -241,14 +246,14 @@ func (l *Library) Put(slot string, upload io.Reader) (File, error) {
 		return File{}, fmt.Errorf("media: %w", err)
 	}
 
-	path := filepath.Join(l.dir, slot+"."+k.ext)
+	path := home + "/" + slot + "." + k.ext
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := l.root.Rename(name, path); err != nil {
 		return File{}, fmt.Errorf("media: %w", err)
 	}
 	if old := l.files[slot]; old.path != "" && old.path != path {
-		_ = os.Remove(old.path)
+		_ = l.root.Remove(old.path)
 	}
 	l.files[slot] = kept(slot, k, sum.Sum(nil), size, path)
 	return l.files[slot], nil
@@ -265,7 +270,7 @@ func (l *Library) Remove(slot string) error {
 	if !ok {
 		return nil
 	}
-	if err := os.Remove(old.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := l.root.Remove(old.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("media: %w", err)
 	}
 	delete(l.files, slot)
@@ -360,7 +365,7 @@ func (l *Library) open(name string) (File, *os.File) {
 	defer l.mu.RUnlock()
 	for _, f := range l.files {
 		if f.Name == name {
-			if file, err := os.Open(f.path); err == nil {
+			if file, err := l.root.Open(f.path); err == nil {
 				return f, file
 			}
 		}

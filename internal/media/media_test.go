@@ -56,8 +56,21 @@ var (
 	webm = append([]byte("\x1a\x45\xdf\xa3\x9fB\x82\x84webm"), make([]byte, 64)...)
 )
 
+// data opens a data directory, and returns it with the library's folder in it.
+func data(t *testing.T) (*os.Root, string) {
+	t.Helper()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root, filepath.Join(dir, home)
+}
+
 func TestEachPlaceKeepsWhatItIsForAndNothingElse(t *testing.T) {
-	l, err := Open(filepath.Join(t.TempDir(), "media"))
+	root, dir := data(t)
+	l, err := Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +104,7 @@ func TestEachPlaceKeepsWhatItIsForAndNothingElse(t *testing.T) {
 		}
 	}
 	// One file per place: what was replaced is gone from the folder.
-	entries, err := os.ReadDir(l.dir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,14 +153,14 @@ func TestEachPlaceKeepsWhatItIsForAndNothingElse(t *testing.T) {
 	if l.Shown() != before {
 		t.Error("a refused file changed what is kept")
 	}
-	if left, _ := filepath.Glob(filepath.Join(l.dir, uploadPrefix+"*")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(dir, uploadPrefix+"*")); len(left) != 0 {
 		t.Errorf("refused uploads were left behind: %v", left)
 	}
 }
 
 func TestAKeptFileIsServedAsWhatItIsUnderItsOwnName(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "media")
-	l, err := Open(dir)
+	root, dir := data(t)
+	l, err := Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +198,7 @@ func TestAKeptFileIsServedAsWhatItIsUnderItsOwnName(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, uploadPrefix+"123"), []byte("half"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	again, err := Open(dir)
+	again, err := Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
