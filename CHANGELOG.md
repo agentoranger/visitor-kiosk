@@ -25,6 +25,7 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Speed:** the minute's housekeeping opens a write transaction only when there is something to close or purge, and the Home page counts in the database.
 - **Speed:** root's run each minute writes a file only when what it holds would differ. It wrote two of them every minute.
 - **Web server and Certificate:** the time beside a problem of the container's own run is when the problem was first reported, not the last minute.
+- **Every page:** color is spelled that way throughout.
 
 ### Fixed
 

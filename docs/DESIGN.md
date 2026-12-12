@@ -96,14 +96,14 @@ The only browsers that matter are current Chrome on the managed tablet and a cur
   - `data-copy`: a button that copies a value;
   - `data-guard`: a form that asks before its changes are left behind.
 - The module sends nothing: every change is a form's post, answered by a whole page. A live element is the page itself, asked for again at its own address: no route serves a part of a page. Once nothing on a page is live, the page is loaded once more, whole, so that everything around the live elements is what the server has. A browser without script gets the Updates page again every other second while a run goes, by a `meta` in a `noscript`, and loads the other pages again by hand.
-- The stylesheets name no colour of their own. Every colour, corner and shadow is a custom property of the theme, which the server writes in front of the stylesheet it serves. A theme is a mode (follow the device, always light, always dark), a palette of ink, accent and surface for light and one for dark, the corners, and how the icons are drawn. Everything else is mixed from the three colours on the server. A palette whose ink has a contrast under 4.5 on its surface, or whose accent has one under 3, is refused.
+- The stylesheets name no color of their own. Every color, corner and shadow is a custom property of the theme, which the server writes in front of the stylesheet it serves. A theme is a mode (follow the device, always light, always dark), a palette of ink, accent and surface for light and one for dark, the corners, and how the icons are drawn. Everything else is mixed from the three colors on the server. A palette whose ink has a contrast under 4.5 on its surface, or whose accent has one under 3, is refused.
 - Icons come from one library, `web/icons/desk.svg`, and are written into the page as inline SVG by the template function `icon`, drawn in the theme through the library's three custom properties. An icon says nothing to a screen reader: the words beside it do. `docs/icons/` holds the library's own description and its studio.
 
 ## Guest flow
 
 The kiosk page is one HTML document holding all six screens. A typed check-in passes four of them with no network request between them, and the whole visit is sent in one request at the end; I am expected and Check out each ask the service for their list. Check-in should take under 60 seconds, not counting time spent reading the NDA.
 
-1. **Welcome.** Two choices: Check in, Check out. Above them the organization's logo where an Administrator uploaded one, else the words of welcome, and under that a welcome message where one is set; without one there is no line and no room for one. Behind every screen lies the background an Administrator chose: none, which leaves the look's own page, or a solid colour, a picture or a silent video that plays in a loop on every device. On a colour, a picture or a video each screen is a card.
+1. **Welcome.** Two choices: Check in, Check out. Above them the organization's logo where an Administrator uploaded one, else the words of welcome, and under that a welcome message where one is set; without one there is no line and no room for one. Behind every screen lies the background an Administrator chose: none, which leaves the look's own page, or a solid color, a picture or a silent video that plays in a loop on every device. On a color, a picture or a video each screen is a card.
 2. **About you.** Full name, company, email (optional), who you are visiting, purpose of visit, and US person status (yes or no). Names are suggested for who you are visiting, and a guest who is expected taps I am expected in place of typing.
 3. **Agreement.** The current NDA text. The guest's name and company are shown beneath it with one large I agree button, which enables once the end of the text has been on screen (at once, when the text fits without scrolling). No typing and no signature.
 4. **Done.** A thank-you screen that names the host and resets to Welcome after 10 seconds.
@@ -223,7 +223,7 @@ These routes, settings, and limits are the contract. Changing one takes an entry
 | `GET /admin/settings`, `POST /admin/settings` | Admin | The organization's name, the public address, the retention period |
 | `GET /admin/appearance`, `POST /admin/appearance` | Admin | The look: a ready-made one, or a mode, two palettes and the style; and what the tablet's first page shows |
 | `POST /admin/appearance/welcome` | Admin | Set the welcome message, or with an empty one unset it |
-| `POST /admin/appearance/background` | Admin | The background's one form: choose what lies behind the tablet's screens, nothing, a solid colour, or the uploaded picture or video, and with a file in it upload that picture or video |
+| `POST /admin/appearance/background` | Admin | The background's one form: choose what lies behind the tablet's screens, nothing, a solid color, or the uploaded picture or video, and with a file in it upload that picture or video |
 | `POST /admin/appearance/media`, `POST /admin/appearance/media/remove` | Admin | Upload a logo or a logo for a dark page, and remove one |
 | `GET /admin/web`, `POST /admin/web` | Admin | The web server: TLS versions, key exchange groups, cipher suites, HTTP/3, compression, and the names it answers |
 | `GET /admin/certificate`, `POST /admin/certificate` | Admin | The certificate that is served, and the upload of another as PEM, DER or PKCS #12 |
@@ -247,7 +247,7 @@ An Administrator sets these on the staff pages. Each is stored in the database, 
 | Retention period | Settings | Days a visitor's details are kept. It has no default: while it is not set nothing is purged, and every Administrator's page says so. |
 | Look | Appearance | The theme of the staff pages and the tablet. |
 | Welcome message | Appearance | The line under the logo on the tablet's Welcome, 200 characters at most. Unset, there is none. |
-| Background | Appearance | None, a solid colour as #RRGGBB, or the uploaded picture or video. An upload chooses itself. |
+| Background | Appearance | None, a solid color as #RRGGBB, or the uploaded picture or video. An upload chooses itself. |
 
 Five more are an Administrator's and are not in the database, because they are about this container and not about the record, so a restore leaves them as they are:
 

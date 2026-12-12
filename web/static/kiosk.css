@@ -1,6 +1,6 @@
 /* The kiosk page. Written for current Chrome on the managed tablet. */
 
-/* The colours and the corners are the theme's: its rules stand in front of
+/* The colors and the corners are the theme's: its rules stand in front of
    this file when it is served. */
 :root {
   --paper: var(--page);
@@ -79,8 +79,8 @@ small,
   color: var(--muted);
 }
 
-/* An icon is drawn in the colour of the words beside it, and its second
-   colour is the accent. On the accent itself that would not show. */
+/* An icon is drawn in the color of the words beside it, and its second
+   color is the accent. On the accent itself that would not show. */
 .icon {
   flex: none;
   inline-size: 1.5em;
@@ -160,14 +160,14 @@ button,
   object-fit: cover;
 }
 
-/* Nothing lies behind the screens unless the look's data names a colour:
+/* Nothing lies behind the screens unless the look's data names a color:
    its rule stands in front of this file, and this one gives way to it. */
 :where(:root) {
   --backdrop: transparent;
 }
 
 .backed {
-  /* A solid colour is the look's data, as its palettes are. */
+  /* A solid color is the look's data, as its palettes are. */
   background: var(--backdrop);
 
   & section {

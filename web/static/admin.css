@@ -1,7 +1,7 @@
-/* The staff pages. Every colour, corner and shadow here is one of the
+/* The staff pages. Every color, corner and shadow here is one of the
    theme's custom properties, which the server writes in front of this
    file: an Administrator's palette reaches every rule. The one thing here
-   with colours of its own is the QR code, which a camera has to read. */
+   with colors of its own is the QR code, which a camera has to read. */
 
 *,
 *::before,
@@ -60,8 +60,8 @@ code {
   overflow-wrap: anywhere;
 }
 
-/* An icon is drawn in the colour of the words beside it, and its second
-   colour is the theme's accent. */
+/* An icon is drawn in the color of the words beside it, and its second
+   color is the theme's accent. */
 .icon {
   flex: none;
   inline-size: 1.35rem;
@@ -540,7 +540,7 @@ select:disabled:hover {
 }
 
 /* The one thing a card is for. Its icon is drawn in the button's own
-   colour, since the accent is what it lies on. */
+   color, since the accent is what it lies on. */
 .primary {
   border-color: var(--accent);
   color: var(--on-accent);
@@ -771,7 +771,7 @@ dl {
 }
 
 /* A run that is under way is said where its start is, in the one strong
-   colour of the page, so that nothing moves when it begins or ends. */
+   color of the page, so that nothing moves when it begins or ends. */
 .running {
   color: var(--danger);
 }
@@ -1127,7 +1127,7 @@ code.key {
   }
 }
 
-/* A colour beside the choice it belongs to is a swatch, not a field. */
+/* A color beside the choice it belongs to is a swatch, not a field. */
 .choice input[type="color"] {
   flex: none;
   inline-size: 3.5rem;

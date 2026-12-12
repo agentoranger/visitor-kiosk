@@ -35,7 +35,7 @@ func TestEveryPresetIsAThemeThatCanBeRead(t *testing.T) {
 			css := preset.Theme.tokens(palette)
 			on := regexp.MustCompile(`--on-accent:(#[0-9A-F]{6});`).FindStringSubmatch(css)
 			if on == nil {
-				t.Fatalf("%s: no colour for words on the accent in %s", preset.Name, css)
+				t.Fatalf("%s: no color for words on the accent in %s", preset.Name, css)
 			}
 			words, _ := parseColor(on[1])
 			accent, _ := parseColor(palette.Accent)
@@ -62,9 +62,9 @@ func TestAThemeIsHeldToItsChoicesAndToContrast(t *testing.T) {
 		{"icons that are none", edit(func(t *Theme) { t.Icons = "outline" }), "the icons are duotone or mono"},
 		{"a tint below nothing", edit(func(t *Theme) { t.Tint = -1 }), "the tint is 0 to 40 percent"},
 		{"a tint that hides the drawing", edit(func(t *Theme) { t.Tint = 41 }), "the tint is 0 to 40 percent"},
-		{"a colour by name", edit(func(t *Theme) { t.Light.Ink = "black" }), "every colour of the light palette is written as #RRGGBB"},
-		{"a colour of three digits", edit(func(t *Theme) { t.Dark.Accent = "#FFF" }), "every colour of the dark palette is written as #RRGGBB"},
-		{"a colour that closes the rule", edit(func(t *Theme) { t.Light.Surface = "#FFF;}*{" }), "every colour of the light palette is written as #RRGGBB"},
+		{"a color by name", edit(func(t *Theme) { t.Light.Ink = "black" }), "every color of the light palette is written as #RRGGBB"},
+		{"a color of three digits", edit(func(t *Theme) { t.Dark.Accent = "#FFF" }), "every color of the dark palette is written as #RRGGBB"},
+		{"a color that closes the rule", edit(func(t *Theme) { t.Light.Surface = "#FFF;}*{" }), "every color of the light palette is written as #RRGGBB"},
 		{"ink nobody can read", edit(func(t *Theme) { t.Light.Ink = "#BBBBBB" }), "in the light palette the ink is too close to the surface to read"},
 		{"an accent nobody can see", edit(func(t *Theme) { t.Dark.Accent = "#1F2B3D" }), "in the dark palette the accent is too close to the surface to see"},
 	}
@@ -78,7 +78,7 @@ func TestAThemeIsHeldToItsChoicesAndToContrast(t *testing.T) {
 			t.Errorf("%q was read as a theme", text)
 		}
 	}
-	// Black on white is the most contrast there is, and a colour against
+	// Black on white is the most contrast there is, and a color against
 	// itself the least.
 	if c := contrast(black, white); c < 20.9 || c > 21.1 {
 		t.Errorf("black on white: %.2f", c)
@@ -110,7 +110,7 @@ func TestTheThemeAsAStylesheet(t *testing.T) {
 	if light := theme.CSS(); !strings.HasPrefix(light, ":root{color-scheme:light;") || strings.Contains(light, "@media") {
 		t.Errorf("always light: %s", light)
 	}
-	// One colour, square: the icons are drawn in the ink alone.
+	// One color, square: the icons are drawn in the ink alone.
 	theme.Icons, theme.Corners = "mono", "square"
 	if mono := theme.CSS(); !strings.Contains(mono, "--desk-accent:currentColor;--desk-tint:0;") || !strings.Contains(mono, "--corner:2px;") {
 		t.Errorf("mono and square: %s", mono)
@@ -119,7 +119,7 @@ func TestTheThemeAsAStylesheet(t *testing.T) {
 	if round := theme.CSS(); !strings.Contains(round, "--corner:18px;") {
 		t.Errorf("round: %s", round)
 	}
-	// Nothing a theme holds reaches the stylesheet but colours and numbers.
+	// Nothing a theme holds reaches the stylesheet but colors and numbers.
 	for _, preset := range Presets {
 		if css := preset.Theme.CSS(); regexp.MustCompile(`[<>\\@]|url\(|expression`).MatchString(strings.ReplaceAll(css, "@media (prefers-color-scheme:dark)", "")) {
 			t.Errorf("%s: %s", preset.Name, css)
@@ -177,18 +177,18 @@ func TestTheStylesheetsCarryTheThemeAndAreKeptForGood(t *testing.T) {
 	}
 }
 
-// The stylesheets name no colour of their own: an Administrator's palette
+// The stylesheets name no color of their own: an Administrator's palette
 // reaches every rule. The QR code alone is black on white, for the camera.
 func TestTheStylesheetsDrawOnlyFromTheTheme(t *testing.T) {
-	colour := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch)\(`)
+	color := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch)\(`)
 	for _, name := range []string{"../../web/static/admin.css", "../../web/static/kiosk.css"} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		text := string(raw)
-		if found := colour.FindAllString(text, -1); len(found) != 0 {
-			t.Errorf("%s names colours of its own: %v", name, found)
+		if found := color.FindAllString(text, -1); len(found) != 0 {
+			t.Errorf("%s names colors of its own: %v", name, found)
 		}
 		for _, token := range regexp.MustCompile(`var\(--([a-z-]+)`).FindAllStringSubmatch(text, -1) {
 			if !strings.Contains(DefaultTheme().CSS(), "--"+token[1]+":") && !strings.Contains(text, "--"+token[1]+":") {

@@ -29,7 +29,7 @@ type kioskPage struct {
 	// device that is set to dark shows in its place. Background is the
 	// address of the picture or, where Video is true, of the video
 	// behind every screen. Each is empty when there is none. Backed is
-	// true when the screens are cards: on that file, or on a colour.
+	// true when the screens are cards: on that file, or on a color.
 	Logo, LogoDark, Background string
 	Video, Backed              bool
 	Version                    string

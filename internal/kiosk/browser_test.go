@@ -75,7 +75,7 @@ func TestInABrowser(t *testing.T) {
 	b.screen("welcome")
 	// The icons are drawn in the look: the fill inside one has the strength
 	// the theme gives it, which the library's own style attribute would have
-	// set had the content security policy let it, and the theme's colours
+	// set had the content security policy let it, and the theme's colors
 	// are the page's.
 	if tint := b.Do(`getComputedStyle(document.querySelector('#welcome .icon [opacity]')).opacity`); tint != "0.15" {
 		t.Errorf("the fill inside an icon has the strength %v, want the theme's 0.15", tint)

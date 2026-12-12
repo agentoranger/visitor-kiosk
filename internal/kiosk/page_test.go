@@ -268,16 +268,16 @@ func TestTheFirstPageShowsWhatWasUploaded(t *testing.T) {
 			t.Errorf("the page lacks %s", want)
 		}
 	}
-	// A colour behind the screens makes them cards as a file does, with no
+	// A color behind the screens makes them cards as a file does, with no
 	// element of its own; and with no background the page is as it was.
 	if err := f.settings.SaveBackground(ctx, settings.BackgroundColor, "#224466"); err != nil {
 		t.Fatal(err)
 	}
 	if _, body, _ = f.get("/", f.token); !strings.Contains(body, `<body class="backed" data-version=`) || strings.Contains(body, "backdrop") {
-		t.Error("a colour behind the screens: the page is not cards on it, or still holds the file")
+		t.Error("a color behind the screens: the page is not cards on it, or still holds the file")
 	}
 	if _, sheet, _ := f.get("/look/"+f.settings.Get().Look+"/kiosk.css", ""); !strings.Contains(sheet, ":root{--backdrop:#224466}") {
-		t.Error("the stylesheet lacks the colour")
+		t.Error("the stylesheet lacks the color")
 	}
 	if err := f.settings.SaveBackground(ctx, settings.BackgroundNone, ""); err != nil {
 		t.Fatal(err)

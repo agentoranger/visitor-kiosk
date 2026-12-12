@@ -76,7 +76,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **One rule for a line of typed text.** A guest's fields, a tablet's label, a site's and the organization's name, the welcome line and an account's display name are trimmed, their inner space made one, and held to valid text of printable characters by the same function. The rule stood five times, and three of the copies took a control character into text that the tablet and the staff pages show. `settings` imports `visit` for it, the package it already reached through `store`.
 - **Nothing is required to start.** A service cannot refuse to start for want of settings that are set on its own pages. The settings file remains as provisioning's seed, read once: the database remembers which of its three values were ever set, since a file read at every start brought back a retention period an Administrator had cleared, and the purge ran within the minute.
 - **A reset keeps the sites, the settings and the look.** How the installation is set up is not test data.
-- **The theme is data, never a rule.** A colour is seven characters that parse as hex, and every other choice is one of a fixed few words, so the Appearance page is no way to write CSS into every page.
+- **The theme is data, never a rule.** A color is seven characters that parse as hex, and every other choice is one of a fixed few words, so the Appearance page is no way to write CSS into every page.
 - **Fixed paths.** The socket and the data directory are not settings: nothing ever sets them to anything else.
 - **The setup checklist can be dismissed.** An installation may leave a step out on purpose: no backups in a trial, no retention period where the record is kept for good. Any Administrator dismisses it, for every Administrator and for good. The notices of backups that are off and of the two undecided settings stay on the pages whatever the checklist shows.
 - **The staff pages are one table,** `pages` in `internal/admin`: a new page is a row, a template and its routes. What a page says about a change, the problem or that it was made, is one embedded type. The helpers that show a page again stay each page's own: each builds its page from different things, and one generic helper would only move that difference into its arguments.
@@ -137,7 +137,7 @@ Version 1's scope is in the design's "Scope and principles", and signed releases
 - **HSTS, the other security headers and an access log as choices.** The headers are the service's and tested with it, and an access log would hold search addresses with visitors' names in them.
 - **A choice among TLS 1.3's cipher suites, or of the order of key exchange groups.** Go offers none of the first, and the second has one right answer.
 - **The container's clock from the staff pages.** Provisioning sets it from the settings file's first site.
-- **A live preview of a palette.** The look is mixed from three colours on the server, and a preview would be a second mixer, in script.
+- **A live preview of a palette.** The look is mixed from three colors on the server, and a preview would be a second mixer, in script.
 - **A search that filters as it is typed.** It is a request per key for what Enter does.
 - **WebP and AVIF, a logo on the staff pages, cropping or dimming a background, the media files in a backup.**
 - **Microsoft Graph for the suggested names.** It needs an application permission in the tenant and one more egress rule.

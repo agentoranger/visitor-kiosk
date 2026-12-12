@@ -297,7 +297,7 @@ func TestTheWelcomeAndTheMediaAreShownAndRenameTheLook(t *testing.T) {
 	if now := live.Get(); now.Welcome != "" || now.Media.Logo.URL() != "" || now.Media.LogoDark.URL() == "" {
 		t.Errorf("after the changes: %+v", now)
 	}
-	// The background is none, a colour that reaches the stylesheet as data,
+	// The background is none, a color that reaches the stylesheet as data,
 	// or the uploaded file, which has to be there. An upload shows at once.
 	var photo bytes.Buffer
 	if err := png.Encode(&photo, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
@@ -316,7 +316,7 @@ func TestTheWelcomeAndTheMediaAreShownAndRenameTheLook(t *testing.T) {
 		t.Fatal(err)
 	}
 	if now := live.Get(); now.Background != BackgroundColor || now.Look == look || !strings.HasSuffix(now.CSS(), ":root{--backdrop:#AA3300}\n") {
-		t.Errorf("a colour behind the screens: %q %q", now.Background, now.Backdrop)
+		t.Errorf("a color behind the screens: %q %q", now.Background, now.Backdrop)
 	}
 	if err := live.PutMedia(ctx, media.Background, &photo); err != nil {
 		t.Fatal(err)

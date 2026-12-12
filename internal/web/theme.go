@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-// Palette is the three colours a look is made of, each as #RRGGBB: the ink
+// Palette is the three colors a look is made of, each as #RRGGBB: the ink
 // that text and outlines are drawn in, the accent of everything that can be
-// pressed, and the surface both sit on. Every other colour of a page is
+// pressed, and the surface both sit on. Every other color of a page is
 // mixed from these three.
 type Palette struct {
 	Ink     string `json:"ink"`
@@ -92,7 +92,7 @@ const (
 )
 
 // Valid reports what keeps a theme from being used, in words for the
-// Appearance page: a value that is no choice, a colour that is not one, or
+// Appearance page: a value that is no choice, a color that is not one, or
 // a palette nobody could read.
 func (t Theme) Valid() error {
 	var errs []error
@@ -116,7 +116,7 @@ func (t Theme) Valid() error {
 		accent, ok2 := parseColor(p.Accent)
 		surface, ok3 := parseColor(p.Surface)
 		if !ok1 || !ok2 || !ok3 {
-			errs = append(errs, fmt.Errorf("every colour of the %s palette is written as #RRGGBB", p.name))
+			errs = append(errs, fmt.Errorf("every color of the %s palette is written as #RRGGBB", p.name))
 			continue
 		}
 		if c := contrast(ink, surface); c < inkContrast {
@@ -129,7 +129,7 @@ func (t Theme) Valid() error {
 	return errors.Join(errs...)
 }
 
-// rgb is a colour in sRGB, each part 0 to 255.
+// rgb is a color in sRGB, each part 0 to 255.
 type rgb [3]float64
 
 func parseColor(text string) (rgb, bool) {
@@ -177,8 +177,8 @@ var (
 	black = rgb{0, 0, 0}
 )
 
-// tokens writes the custom properties of one palette: the three colours and
-// everything mixed from them. The stylesheets use these names and no colour
+// tokens writes the custom properties of one palette: the three colors and
+// everything mixed from them. The stylesheets use these names and no color
 // of their own. A palette is dark when its surface is, whatever it is
 // called, so the mixes are right for a dark surface in the light slot too.
 func (t Theme) tokens(p Palette) string {
@@ -235,8 +235,8 @@ func (t Theme) tokens(p Palette) string {
 	set("shadow", shadow)
 	set("corner", corner)
 	set("corner-small", small)
-	// What the icons are drawn with. Ink is the colour of the text they
-	// stand in, so an icon in a button or a link is that button's colour.
+	// What the icons are drawn with. Ink is the color of the text they
+	// stand in, so an icon in a button or a link is that button's color.
 	set("desk-ink", "currentColor")
 	set("desk-accent", deskAccent)
 	set("desk-tint", tint)
@@ -278,7 +278,7 @@ func Look(build string, shown ...string) string {
 	return hex.EncodeToString(sum.Sum(nil))[:16]
 }
 
-// ValidColor reports whether text is a colour as a theme writes one: #RRGGBB.
+// ValidColor reports whether text is a color as a theme writes one: #RRGGBB.
 func ValidColor(text string) bool {
 	_, ok := parseColor(text)
 	return ok

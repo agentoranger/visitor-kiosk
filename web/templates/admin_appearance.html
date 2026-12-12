@@ -1,7 +1,7 @@
 {{define "content"}}
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
-<p class="lead">The look of the staff pages and of every tablet: three colours for light, three for dark, and a few choices of style. Every other colour on a page is mixed from those three. Below them, what the tablet's first page shows: your logo, a welcome message and a background.</p>
+<p class="lead">The look of the staff pages and of every tablet: three colors for light, three for dark, and a few choices of style. Every other color on a page is mixed from those three. Below them, what the tablet's first page shows: your logo, a welcome message and a background.</p>
 
 <section class="card">
 <h2>Themes</h2>
@@ -56,7 +56,7 @@
       </div>
     </fieldset>
   </div>
-  <p class="note">Ink is the colour of text and outlines, accent of everything that can be pressed, and surface of what both lie on. A palette is refused when its ink cannot be read on its surface, a contrast under 4.5, or its accent cannot be seen on it, a contrast under 3.</p>
+  <p class="note">Ink is the color of text and outlines, accent of everything that can be pressed, and surface of what both lie on. A palette is refused when its ink cannot be read on its surface, a contrast under 4.5, or its accent cannot be seen on it, a contrast under 3.</p>
 
   <fieldset>
     <legend>Style</legend>
@@ -70,8 +70,8 @@
       </label>
       <label>Icons
         <select name="icons">
-          <option value="duotone"{{if eq .Theme.Icons "duotone"}} selected{{end}}>Two colours: ink and accent</option>
-          <option value="mono"{{if eq .Theme.Icons "mono"}} selected{{end}}>One colour: ink alone</option>
+          <option value="duotone"{{if eq .Theme.Icons "duotone"}} selected{{end}}>Two colors: ink and accent</option>
+          <option value="mono"{{if eq .Theme.Icons "mono"}} selected{{end}}>One color: ink alone</option>
         </select>
       </label>
       <label>Strength of the fill inside an icon, 0 to 40 percent <input type="number" name="tint" min="0" max="40" required value="{{.Theme.Tint}}"></label>
@@ -104,7 +104,7 @@
   <fieldset>
     <legend>Kiosk Background</legend>
     <label class="choice"><input type="radio" name="background" value="none"{{if eq $.Background "none"}} checked{{end}}> Nothing: the look's own page</label>
-    <label class="choice"><input type="radio" name="background" value="color"{{if eq $.Background "color"}} checked{{end}}> A solid colour <input type="color" name="color" value="{{$.Backdrop}}" aria-label="The background colour"></label>
+    <label class="choice"><input type="radio" name="background" value="color"{{if eq $.Background "color"}} checked{{end}}> A solid color <input type="color" name="color" value="{{$.Backdrop}}" aria-label="The background color"></label>
     <label class="choice"><input type="radio" name="background" value="media"{{if eq $.Background "media"}} checked{{end}}> {{if .File.Name}}The picture or video above{{else}}A picture or a video{{end}}</label>
   </fieldset>
   <label>{{if .File.Name}}Another picture or video, to take its place{{else}}The picture or video{{end}} <input type="file" name="file" accept="{{.Accept}}"></label>

@@ -61,7 +61,7 @@ const (
 // What lies behind the tablet's screens.
 const (
 	BackgroundNone  = "none"  // the look's own page
-	BackgroundColor = "color" // one colour, with each screen a card on it
+	BackgroundColor = "color" // one color, with each screen a card on it
 	BackgroundMedia = "media" // the uploaded picture or video, likewise
 )
 
@@ -122,7 +122,7 @@ type Current struct {
 	// Background is what lies behind the tablet's screens: one of the
 	// three above. Media without an uploaded file is none.
 	Background string
-	// Backdrop is the colour of a background that is one, as #RRGGBB.
+	// Backdrop is the color of a background that is one, as #RRGGBB.
 	// It is kept while another background is chosen.
 	Backdrop string
 	// Media is the logo and the background that were uploaded.
@@ -439,7 +439,7 @@ func (l *Live) PutMedia(ctx context.Context, slot string, upload io.Reader) erro
 }
 
 // CSS is the rules every stylesheet starts with: the theme's, and the
-// colour behind the tablet's screens where the background is one.
+// color behind the tablet's screens where the background is one.
 func (c *Current) CSS() string {
 	css := c.Theme.CSS()
 	if c.Background == BackgroundColor {
@@ -449,7 +449,7 @@ func (c *Current) CSS() string {
 }
 
 // SaveBackground chooses what lies behind the tablet's screens: nothing,
-// a colour, or the uploaded file, which has to be there.
+// a color, or the uploaded file, which has to be there.
 func (l *Live) SaveBackground(ctx context.Context, mode, color string) error {
 	change := map[string]string{keyBackground: mode}
 	switch mode {
@@ -457,7 +457,7 @@ func (l *Live) SaveBackground(ctx context.Context, mode, color string) error {
 	case BackgroundColor:
 		color = strings.ToUpper(strings.TrimSpace(color))
 		if !web.ValidColor(color) {
-			return Problem("The background colour is written as #RRGGBB.")
+			return Problem("The background color is written as #RRGGBB.")
 		}
 		change[keyBackdrop] = color
 	case BackgroundMedia:
@@ -465,7 +465,7 @@ func (l *Live) SaveBackground(ctx context.Context, mode, color string) error {
 			return Problem("Upload a picture or a video first: there is none to show.")
 		}
 	default:
-		return Problem("The background is none, a colour, or the uploaded picture or video.")
+		return Problem("The background is none, a color, or the uploaded picture or video.")
 	}
 	return l.change(ctx, func() error {
 		return l.store.PutSettings(ctx, change)

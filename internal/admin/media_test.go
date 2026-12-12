@@ -180,9 +180,9 @@ func TestTheTabletsFirstPageFromTheAppearancePage(t *testing.T) {
 		t.Errorf("after the upload the background is %q", now.Background)
 	}
 	w = f.request("POST", "/admin/appearance/background", session, url.Values{"background": {"color"}, "color": {"#3355aa"}})
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="color" checked> A solid colour <input type="color" name="color" value="#3355AA"`) ||
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="color" checked> A solid color <input type="color" name="color" value="#3355AA"`) ||
 		f.settings.Get().Background != settings.BackgroundColor {
-		t.Errorf("a colour as the background: %d", w.Code)
+		t.Errorf("a color as the background: %d", w.Code)
 	}
 	for _, form := range []url.Values{{"background": {"color"}, "color": {"red;}"}}, {"background": {"plaid"}}, {}} {
 		if w := f.request("POST", "/admin/appearance/background", session, form); w.Code != http.StatusBadRequest || f.settings.Get().Backdrop != "#3355AA" {

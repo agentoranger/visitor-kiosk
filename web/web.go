@@ -39,7 +39,7 @@ var icons = sync.OnceValues(func() (map[string]template.HTML, error) {
 })
 
 // Icon returns one icon of the library, to be written into a page as it
-// is. It is drawn in the colours of the page's theme, through the three
+// is. It is drawn in the colors of the page's theme, through the three
 // custom properties the library reads, and it says nothing to a screen
 // reader: the words beside it do. A name the library lacks is an error,
 // which stops the page that asked for it from being shown wrong.

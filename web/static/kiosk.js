@@ -345,7 +345,7 @@ setInterval(async () => {
   // this page should show: the page stays, and asks again.
   const { ok, data } = await call('GET', '/healthz');
   if (!ok || !data?.version) return;
-  // Another build, or another look: its colours, or the name on Welcome.
+  // Another build, or another look: its colors, or the name on Welcome.
   const build = data.version !== page.version || (data.look ?? page.look) !== page.look;
   const text = String(data.nda) !== page.nda;
   if (current === 'welcome') {

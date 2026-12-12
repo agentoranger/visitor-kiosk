@@ -221,8 +221,8 @@ func TestAppearance(t *testing.T) {
 	}{
 		{edit("light_ink", "#EEEEEE"), "in the light palette the ink is too close to the surface to read"},
 		{edit("dark_accent", "#202424"), "in the dark palette the accent is too close to the surface to see"},
-		{edit("dark_surface", "red"), "every colour of the dark palette is written as #RRGGBB"},
-		{edit("dark_surface", "#12345G"), "every colour of the dark palette is written as #RRGGBB"},
+		{edit("dark_surface", "red"), "every color of the dark palette is written as #RRGGBB"},
+		{edit("dark_surface", "#12345G"), "every color of the dark palette is written as #RRGGBB"},
 		{edit("mode", "sepia"), "the mode is auto, light or dark"},
 		{edit("corners", "9px;background:url(//example.com)"), "the corners are square, soft or round"},
 		{edit("icons", "none"), "the icons are duotone or mono"},

@@ -19,7 +19,7 @@ type appearancePage struct {
 	// Welcome is the line under the logo on the tablet's first page.
 	Welcome string
 	// Background is what lies behind the tablet's screens, and Backdrop
-	// the colour of one that is a colour.
+	// the color of one that is a color.
 	Background, Backdrop string
 	// Media are the places a file can be uploaded to.
 	Media []mediaPlace
