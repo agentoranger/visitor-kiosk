@@ -7,7 +7,7 @@
 {{end}}
 <p class="lead">Local accounts always sign in, whatever this page holds, so a wrong setting here locks nobody out. They are made on the <a href="/admin/users">Users</a> page. A name is looked for among them first.</p>
 
-<form method="post" action="/admin/sources" class="cards">
+<form method="post" action="/admin/sources" class="cards" data-guard>
   <div class="flow">
   <section class="card stack wide">
   <h2>Two-Factor Authentication</h2>
@@ -15,7 +15,7 @@
   <p class="note">While this is off, each account decides on its own account page. Once it is on, an account without a second factor reaches only that page until it has set one up, yours included. For sign-ins through Microsoft the second factor is Conditional Access, in Entra ID.</p>
   </section>
 
-  <section class="card stack wide">
+  <section class="card stack wide switched">
   <h2>Entra ID</h2>
   <label class="choice"><input type="checkbox" name="oidc_on"{{if .OIDC.On}} checked{{end}}> Sign in with Microsoft</label>
   <label>Issuer <input name="oidc_issuer" value="{{.OIDC.Issuer}}" maxlength="512" placeholder="https://login.microsoftonline.com/TENANT-ID/v2.0" autocomplete="off" spellcheck="false"></label>
@@ -23,11 +23,12 @@
   <label>Client secret{{if .HasSecret}}: one is stored, and a new one replaces it{{end}} <input type="password" name="oidc_secret" maxlength="1024" autocomplete="off"></label>
   <label>App role value of the Administrators <input name="oidc_admin" value="{{.OIDC.AdminRole}}" maxlength="120" autocomplete="off" spellcheck="false"></label>
   <label>App role value of the Hosts <input name="oidc_host" value="{{.OIDC.HostRole}}" maxlength="120" autocomplete="off" spellcheck="false"></label>
-  {{if .Redirect}}<p class="note">Register this redirect URI with the app: <code>{{.Redirect}}</code>. Assign each of the two app roles to one group. Someone who holds both is an Administrator.</p>
+  {{if .Redirect}}<p class="note">Register this redirect URI with the app, and assign each of the two app roles to one group. Someone who holds both is an Administrator.</p>
+  <p><code id="redirect">{{.Redirect}}</code> {{template "copy" "redirect"}}</p>
   {{else}}<p class="notice">Entra ID sends a sign-in back to this installation's public address, and none is set. Until it is set on the <a href="/admin/settings">Settings</a> page, nobody is offered Sign in with Microsoft.</p>{{end}}
   </section>
 
-  <section class="card stack wide">
+  <section class="card stack wide switched">
   <h2>Active Directory</h2>
   <label class="choice"><input type="checkbox" name="ldap_on"{{if .LDAP.On}} checked{{end}}> Sign in with an Active Directory name and password</label>
   <label>Server, by the name its certificate carries <input name="ldap_host" value="{{.LDAP.Host}}" maxlength="253" placeholder="dc1.example.com" autocomplete="off" spellcheck="false"></label>

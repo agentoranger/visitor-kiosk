@@ -30,7 +30,7 @@
 <section class="card">
 <h2>Backup Schedule and Destination</h2>
 <p class="note">A backup is a snapshot of the database in a file named for the weekday, so seven are kept, here and at the destination, each replacing the one of a week before. The container itself is never backed up: one script rebuilds it.</p>
-<form method="post" action="/admin/backup" class="stack wide">
+<form method="post" action="/admin/backup" class="stack wide" data-guard>
   <fieldset>
     <legend>Schedule</legend>
     <label class="choice"><input type="radio" name="schedule" value="off"{{if eq .Settings.Schedule "off"}} checked{{end}}> Off</label>
@@ -55,7 +55,7 @@
     </div>
     {{if .PublicKey}}
     <p class="note">The service signs in with its own key and no password. Install this public key for the user on the target:</p>
-    <p><code>{{.PublicKey}}</code></p>
+    <p><code id="key">{{.PublicKey}}</code> {{template "copy" "key"}}</p>
     {{else}}
     <p class="note">The service makes its own key pair when SSH is first chosen, and this page then shows the public key to install on the target. No password is typed.</p>
     {{end}}

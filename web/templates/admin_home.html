@@ -14,6 +14,7 @@
 {{if .NoSites}}
 {{if not .Steps}}<section class="card empty">{{icon "location"}}<p class="note">No site is assigned to you yet. An Administrator assigns a Host's sites on the Users page.</p></section>{{end}}
 {{else}}
+<div class="cards" id="day" data-live="30">
 <p class="lead">{{.Day}}</p>
 <div class="tiles">
   <a class="tile" href="/admin/visits">{{icon "occupancy"}}<strong>{{.Here}}</strong><span>on site now</span></a>
@@ -63,6 +64,7 @@
 </div>
 <p class="actions"><a class="button" href="/admin/expected">{{icon "invite"}}<span>Expect a guest</span></a></p>
 </section>
+</div>
 </div>
 {{end}}
 {{end}}

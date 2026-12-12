@@ -31,7 +31,7 @@
 <section class="card">
 <h2>Performance Tuning</h2>
 <p class="note">Four settings that trade speed against memory and, in one case, against how sure a write is. The defaults suit a lobby, and nothing here needs changing. A change takes effect at the service's next start.</p>
-<form method="post" action="/admin/database" class="stack wide">
+<form method="post" action="/admin/database" class="stack wide" data-guard>
   <fieldset>
     <legend>How sure a write is before it is answered (synchronous)</legend>
     <label class="choice"><input type="radio" name="synchronous" value="FULL"{{if eq .Next.Synchronous "FULL"}} checked{{end}}> FULL <small>Recommended. Every check-in is on the disk before the tablet says so.</small></label>
@@ -52,7 +52,7 @@
 </form>
 {{if .Differs}}
 <p class="notice">What is saved differs from what the database is open with. It takes effect when the service starts again.</p>
-<form method="post" action="/admin/database/restart"><button>{{icon "sync"}}<span>Restart the service now</span></button></form>
+<form method="post" action="/admin/database/restart"><button data-confirm="Restart the service now? Staff pages and tablets wait a few seconds for it.">{{icon "sync"}}<span>Restart the service now</span></button></form>
 {{end}}
 </section>
 

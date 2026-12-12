@@ -292,7 +292,7 @@ func TestWhereARunStands(t *testing.T) {
 	if err := desk.CheckNow(); err != nil {
 		t.Fatal(err)
 	}
-	if request := desk.Request(); request.Check != 1 || request.UpdateNow != 0 || !desk.Progress(now).Busy {
+	if request, p := desk.Request(), desk.Progress(now); request.Check != 1 || request.UpdateNow != 0 || !p.Busy || !p.Starting {
 		t.Errorf("a look asked for: %+v", request)
 	}
 	answer := func(started time.Time) {
@@ -304,7 +304,7 @@ func TestWhereARunStands(t *testing.T) {
 	}
 	// Started a moment ago, the run has yet to write its first line.
 	answer(now.Add(-3 * time.Second))
-	if !desk.Progress(now).Busy {
+	if p := desk.Progress(now); !p.Busy || !p.Starting {
 		t.Error("a run that was just started is not under way")
 	}
 	answer(now.Add(-time.Minute))
@@ -323,11 +323,11 @@ func TestWhereARunStands(t *testing.T) {
 		}
 	}
 	output("12:00:01 fetch the repository\n", time.Second)
-	if p := desk.Progress(now); !p.Busy || p.Output != "12:00:01 fetch the repository" {
+	if p := desk.Progress(now); !p.Busy || p.Starting || p.Output != "12:00:01 fetch the repository" {
 		t.Errorf("under way: %+v", p)
 	}
 	output("12:00:01 fetch the repository\n12:00:09 "+RunEnded+", well\n", time.Second)
-	if p := desk.Progress(now); p.Busy || !strings.Contains(p.Output, "fetch the repository") {
+	if p := desk.Progress(now); p.Busy || p.Starting || !strings.Contains(p.Output, "fetch the repository") {
 		t.Errorf("ended: %+v", p)
 	}
 	// A run that wrote more than is shown is shown by its end, and has ended.
@@ -339,6 +339,14 @@ func TestWhereARunStands(t *testing.T) {
 	output("12:00:01 fetch the repository\n", Silence+time.Second)
 	if p := desk.Progress(now); p.Busy || p.Output == "" {
 		t.Errorf("silent without an end: %+v", p)
+	}
+	// Asked for again: the next run is on its way, below what the last wrote.
+	output("12:00:01 fetch the repository\n12:00:09 "+RunEnded+", well\n", time.Second)
+	if err := desk.UpdateNow(); err != nil {
+		t.Fatal(err)
+	}
+	if p := desk.Progress(now); !p.Busy || !p.Starting || !strings.HasSuffix(p.Output, RunEnded+", well") {
+		t.Errorf("asked for again: %+v", p)
 	}
 }
 

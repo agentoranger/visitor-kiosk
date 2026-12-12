@@ -1,0 +1,174 @@
+//go:build browser
+
+package admin
+
+// The staff pages in a real browser. Every page is whole without its
+// script, which the handler tests prove; nothing but a browser runs the
+// script, so this test is what proves what it adds: the console that
+// follows a run, the list that renews itself, the question before a button
+// that cannot be taken back, the form that is not left behind unasked, and
+// the Copy button.
+//
+//	go test -tags browser -run InABrowser ./internal/admin
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/agentoranger/visitor-kiosk/internal/browsertest"
+	"github.com/agentoranger/visitor-kiosk/internal/system"
+)
+
+func TestTheStaffPagesInABrowser(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	// looks counts the requests the browser marks as a script's own, which
+	// are the ones that keep no session alive.
+	var looks atomic.Int64
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Sec-Fetch-Dest") == "empty" {
+			looks.Add(1)
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	b := browsertest.Start(t)
+	b.Cookie("__Host-admin", session["__Host-admin"], server.URL)
+	const patience = 5 * time.Second
+	loaded := `document.readyState === 'complete' && document.documentElement.classList.contains('scripted')`
+
+	// The console. A run that was asked for is on the page at once, and what
+	// it writes arrives without the page being loaded again.
+	if err := f.system.UpdateNow(); err != nil {
+		t.Fatal(err)
+	}
+	b.Open(server.URL + "/admin/updates")
+	b.Wait("the page of a run that was asked for", loaded+` && document.querySelector('#output')?.textContent === 'Update requested, starting.'`, patience)
+	b.Do(`window.kept = true`)
+	output := func(lines int, end string) {
+		t.Helper()
+		text := &strings.Builder{}
+		text.WriteString("12:00:01 the run starts (--now)\n")
+		for n := range lines {
+			fmt.Fprintf(text, "12:00:02 line %d\n", n+1)
+		}
+		text.WriteString(end)
+		path := filepath.Join(f.answers, system.OutputFile)
+		if err := errors.Join(os.WriteFile(path, []byte(text.String()), 0o644), os.Chtimes(path, f.now.Add(-time.Second), f.now.Add(-time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ends := func(with string) string {
+		return `document.querySelector('#output').textContent.endsWith('` + with + `')`
+	}
+	// The run writes before root's answer says that it was started, so
+	// that the page never sees a moment with neither.
+	output(200, "")
+	f.rootAnswers("", nil)
+	b.Wait("the run's first lines", ends("line 200"), patience)
+	if top := b.Do(`document.querySelector('.output').scrollTop`); top != float64(0) {
+		t.Errorf("the console is %v away from its newest line", top)
+	}
+	// A reader who scrolled back keeps their place while lines arrive.
+	b.Do(`(() => { const box = document.querySelector('.output'); box.scrollTop = -600; window.place = box.scrollHeight + box.scrollTop; })()`)
+	output(260, "")
+	b.Wait("the lines after those", ends("line 260"), patience)
+	if moved := b.Do(`(() => { const box = document.querySelector('.output'); return Math.abs(box.scrollHeight + box.scrollTop - window.place); })()`); moved.(float64) > 1 {
+		t.Errorf("the reader's place in the console moved by %v", moved)
+	}
+	if kept := b.Do(`window.kept === true`); kept != true {
+		t.Error("the page was loaded again while the run went")
+	}
+	if looks.Load() == 0 {
+		t.Error("the browser did not mark the script's requests as a script's")
+	}
+	// The run ends: the page is shown once more, whole, and follows nothing.
+	output(260, "12:03:10 the run ended, well\n")
+	b.Wait("the page of a run that ended", loaded+` && window.kept === undefined && !document.querySelector('[data-live]') && !document.querySelector('button[disabled]') && `+ends("the run ended, well"), patience)
+	asked := looks.Load()
+	time.Sleep(500 * time.Millisecond)
+	if looks.Load() != asked {
+		t.Error("a page with nothing to follow still asks the server")
+	}
+
+	// Copy takes the console's text, and says so for a moment.
+	if shown := b.Do(`getComputedStyle(document.querySelector('[data-copy=output]')).display`); shown == "none" {
+		t.Error("the Copy button is not shown where the script runs")
+	}
+	b.Do(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copied = text; } } })`)
+	b.Click(`[data-copy=output]`)
+	b.Wait("the text copied", `window.copied === document.querySelector('#output').textContent && document.querySelector('[data-copy=output] span').textContent === 'Copied'`, patience)
+	b.Wait("the button as it was", `document.querySelector('[data-copy=output] span').textContent === 'Copy'`, patience)
+
+	// A button that cannot be taken back asks first, and Cancel is what a
+	// key chooses.
+	revoked := func() bool {
+		t.Helper()
+		list, err := f.store.Kiosks(t.Context())
+		if err != nil || len(list) == 0 {
+			t.Fatalf("the kiosks: %v", err)
+		}
+		return !list[len(list)-1].RevokedAt.IsZero()
+	}
+	b.Open(server.URL + "/admin/kiosks")
+	b.Wait("the kiosks", loaded+` && !!document.querySelector('form[action$="/revoke"] button')`, patience)
+	question := `document.querySelector('dialog').open && document.querySelector('dialog p').textContent.startsWith('Revoke kiosk')`
+	b.Click(`form[action$="/revoke"] button`)
+	b.Wait("the question", question, patience)
+	if focused := b.Do(`document.activeElement.textContent`); focused != "Cancel" {
+		t.Errorf("the question puts the cursor on %v", focused)
+	}
+	b.Click(`dialog button[value=""]`)
+	b.Wait("the question gone", `!document.querySelector('dialog').open`, patience)
+	time.Sleep(200 * time.Millisecond)
+	if revoked() {
+		t.Fatal("Cancel revoked the kiosk")
+	}
+	b.Click(`form[action$="/revoke"] button`)
+	b.Wait("the question again", question, patience)
+	if said := b.Text(`dialog button[value=yes]`); said != "Revoke" {
+		t.Errorf("the question's own button says %q", said)
+	}
+	b.Click(`dialog button[value=yes]`)
+	b.Wait("the kiosk revoked", loaded+` && document.querySelector('#kiosks').innerText.includes('Revoked')`, patience)
+	if !revoked() {
+		t.Error("the page says revoked, and the kiosk is not")
+	}
+
+	// The list of kiosks renews itself while a tablet has yet to enter its
+	// code, and when it has, the page is shown whole: without the code.
+	b.Do(`(() => { const form = document.querySelector('form[action="/admin/kiosks"]'); form.elements.label.value = 'Side door'; form.requestSubmit(); })()`)
+	b.Wait("the one-time code", loaded+` && !!document.querySelector('code.big') && document.querySelector('#kiosks').dataset.live === '5'`, patience)
+	if _, err := f.store.Enroll(t.Context(), b.Text("code.big"), f.now); err != nil {
+		t.Fatal(err)
+	}
+	b.Wait("the tablet enrolled", loaded+` && !document.querySelector('code.big') && !document.querySelector('[data-live]') && document.querySelector('#kiosks').innerText.includes('Enrolled')`, patience)
+
+	// A changed form is not left behind unasked, and a saved one is.
+	leaving := `(() => { const event = new Event('beforeunload', { cancelable: true }); dispatchEvent(event); return event.defaultPrevented; })()`
+	b.Open(server.URL + "/admin/settings")
+	b.Wait("the settings", loaded+` && !!document.querySelector('form[data-guard]')`, patience)
+	if asks := b.Do(leaving); asks != false {
+		t.Error("a form nobody touched asks before it is left")
+	}
+	b.Do(`(() => { const field = document.querySelector('input[name=organization]'); field.value = 'Example Works'; field.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+	if asks := b.Do(leaving); asks != true {
+		t.Error("a changed form is left behind unasked")
+	}
+	b.Do(`document.querySelector('form[data-guard]').requestSubmit()`)
+	b.Wait("the settings saved", loaded+` && document.body.innerText.includes('The settings were saved.')`, patience)
+	if asks := b.Do(leaving); asks != false {
+		t.Error("a saved form asks before it is left")
+	}
+	if f.settings.Get().Organization != "Example Works" {
+		t.Errorf("the organization is %q", f.settings.Get().Organization)
+	}
+}

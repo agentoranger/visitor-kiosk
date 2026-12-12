@@ -31,7 +31,10 @@ type kiosksPage struct {
 	Code      string
 	CodeSite  string
 	CodeLabel string
-	Problem   string
+	// Waiting is a tablet that has yet to enter its code: the list then
+	// renews itself, and shows the tablet as enrolled when it is.
+	Waiting bool
+	Problem string
 }
 
 func (h *Handler) kiosksData(r *http.Request) (kiosksPage, error) {
@@ -50,6 +53,7 @@ func (h *Handler) kiosksData(r *http.Request) (kiosksPage, error) {
 			row.State = "Enrolled " + h.when(k.Site, k.EnrolledAt)
 		case k.CodeExpiresAt.After(now):
 			row.State = "Waiting for its code until " + h.when(k.Site, k.CodeExpiresAt)
+			page.Waiting = true
 		default:
 			row.State = "Its code expired unused"
 		}

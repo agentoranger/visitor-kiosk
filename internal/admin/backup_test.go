@@ -150,7 +150,7 @@ func TestBackupSettings(t *testing.T) {
 		`name="ssh_host" maxlength="255" spellcheck="false" value="backup.example.com"`, `name="ssh_port" inputmode="numeric" size="5" value="2222"`,
 		`value="kiosk"`, `value="backups/visitor"`,
 		// The public half of the key the service made for itself.
-		"<code>ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq visitor-kiosk</code>",
+		`<code id="key">ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq visitor-kiosk</code>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page after saving lacks %q", want)

@@ -15,6 +15,8 @@
 # notes for a person, and on a line of its own each alert the run raises.
 # Everything it writes as it goes is in a second file there, which the
 # Updates page shows while the run works, and is added to the log at its end.
+# That file keeps the end of the runs before as well, so that the page can
+# be scrolled back past this run to the one that failed last night.
 set -eu
 umask 022
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -70,10 +72,17 @@ until flock -n 9; do
 done
 
 # From here on the run writes into a file of its own, which the service
-# reads and the Updates page shows line by line. Its end adds the file to
-# the log.
-: >"$state/log"
+# reads and the Updates page shows line by line. The runs before stay above
+# this one, cut to their last 128 KiB from a whole line on, and the run's
+# end adds what it wrote itself to the log.
+[ -f "$state/log" ] || : >"$state/log"
+if [ "$(($(wc -c <"$state/log")))" -gt 131072 ]; then
+  tail -c 131072 "$state/log" | sed 1d >"$state/log.new"
+  mv -f "$state/log.new" "$state/log"
+fi
+began=$(($(wc -c <"$state/log")))
 exec >>"$state/log" 2>&1
+[ "$began" = 0 ] || echo
 
 # The outcome. The run counts as failed until it reaches its last line, so
 # a step that stops it needs no handling of its own.
@@ -112,7 +121,7 @@ finish() {
   fi
   # The page takes this line for the end of the run.
   say "the run ended, $([ -n "$failed" ] && echo 'failed' || echo 'well')"
-  cat "$state/log" >>/var/log/visitor-update.log
+  tail -c "+$((began + 1))" "$state/log" >>/var/log/visitor-update.log
 }
 trap finish EXIT
 say "the run starts ($*)"

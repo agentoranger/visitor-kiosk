@@ -46,23 +46,24 @@ func imports(t *testing.T, dir string, tests bool) []string {
 // import the packages its code is wired to in cmd/visitor.
 func TestImportDirection(t *testing.T) {
 	allowed := map[string][]string{
-		"visit":    {},
-		"web":      {},
-		"config":   {},
-		"backup":   {},
-		"auth":     {"internal/certs"},
-		"certs":    {},
-		"system":   {"internal/certs"},
-		"apply":    {"internal/certs", "internal/system"},
-		"store":    {"internal/visit", "migrations"},
-		"notify":   {},
-		"sched":    {},
-		"oidctest": {},
-		"ldaptest": {},
-		"media":    {},
-		"settings": {"internal/store", "internal/web", "internal/media"},
-		"kiosk":    {"internal/visit", "internal/store", "internal/notify", "internal/web", "internal/settings", "internal/media"},
-		"admin":    {"internal/visit", "internal/store", "internal/web", "internal/backup", "internal/auth", "internal/settings", "internal/certs", "internal/system", "internal/media"},
+		"visit":       {},
+		"web":         {},
+		"config":      {},
+		"backup":      {},
+		"auth":        {"internal/certs"},
+		"certs":       {},
+		"system":      {"internal/certs"},
+		"apply":       {"internal/certs", "internal/system"},
+		"store":       {"internal/visit", "migrations"},
+		"notify":      {},
+		"sched":       {},
+		"oidctest":    {},
+		"ldaptest":    {},
+		"browsertest": {},
+		"media":       {},
+		"settings":    {"internal/store", "internal/web", "internal/media"},
+		"kiosk":       {"internal/visit", "internal/store", "internal/notify", "internal/web", "internal/settings", "internal/media"},
+		"admin":       {"internal/visit", "internal/store", "internal/web", "internal/backup", "internal/auth", "internal/settings", "internal/certs", "internal/system", "internal/media"},
 	}
 	dirs, err := os.ReadDir("../../internal")
 	if err != nil {
@@ -86,10 +87,11 @@ func TestImportDirection(t *testing.T) {
 // internal/store is the only package that imports the SQLite driver, and
 // internal/backup and internal/apply the only ones that start another
 // program: the first as the service, the second as root's own run.
+// internal/browsertest starts the browser, and is in no build of either.
 func TestWhoMayImportWhat(t *testing.T) {
 	only := map[string][]string{
 		"modernc.org/sqlite":                 {"store"},
-		"os/exec":                            {"backup", "apply"},
+		"os/exec":                            {"backup", "apply", "browsertest"},
 		"github.com/go-ldap/ldap/v3":         {"auth"},
 		"github.com/coreos/go-oidc/v3/oidc":  {"auth"},
 		"golang.org/x/oauth2":                {"auth"},

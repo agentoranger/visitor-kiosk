@@ -6,7 +6,20 @@ What each release changed, for whoever runs a kiosk. The newest release is first
 
 ### Added
 
+- **Updates:** the output is a console. It shows a run from the moment Update now is pressed, adds each line as the run writes it, stays at the newest line, and scrolls back past this run to the ones before it. Copy takes its text.
+- **Staff pages:** a button that cannot be taken back asks first: revoking a kiosk, removing a site or an uploaded file, resetting a second factor, publishing an NDA text, dropping a signing request, restarting the service.
+- **Staff pages:** a form with changes asks before it is left behind.
+- **Staff pages:** a Copy button beside the values that are copied by hand: the redirect URI, the backup's public key, the chain head, the certificate's fingerprint, the signing request.
+- **Home and Kiosks:** the numbers of the day renew themselves, and so does the list of kiosks while a tablet has yet to enter its code. A change that waits for the container's own run shows its outcome by itself.
 - **License:** Apache License 2.0 with the Commons Clause. Free to use, change and share; not to sell.
+
+### Changed
+
+- **Sign-in:** what a page asks for by itself does not count as use of the session, so a screen left open still signs out after 30 minutes.
+- **Sign-in and Web server:** the fields of a source that is switched off, and the TLS 1.2 suites while TLS 1.2 is off, are shown dimmed. They are saved as before.
+- **Speed:** the minute's housekeeping no longer takes the database's one writer unless there is something to close or purge, and the Home page counts in the database.
+
+Every staff page works as before in a browser with JavaScript turned off.
 
 ## v0.11.0 (2026-12-11)
 

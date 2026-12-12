@@ -50,7 +50,7 @@
       <td>
         <form method="post" action="/admin/users/{{.ID}}">
           <span class="state">{{if .Factor}}On{{else}}Off{{end}}</span>
-          <button name="action" value="factor-off"{{if not .Factor}} disabled{{end}} aria-label="Reset the second factor of {{.Name}}">Reset</button>
+          <button name="action" value="factor-off"{{if not .Factor}} disabled{{end}} aria-label="Reset the second factor of {{.Name}}" data-confirm="Reset the second factor of {{.Name}}? The codes of their authenticator app stop working for this account.">Reset</button>
         </form>
       </td>
       <td>{{.Seen}}</td>
@@ -67,7 +67,7 @@
   </tbody>
 </table>
 </div>
-<form id="save" method="post" action="/admin/users" class="actions">
+<form id="save" method="post" action="/admin/users" class="actions" data-guard>
   <button class="primary" name="action" value="save">{{icon "save"}}<span>Save</span></button>
   <span class="note">Saves the roles and the sites of every row. Set, Reset, Disable and Enable act at once, on their own row.</span>
 </form>

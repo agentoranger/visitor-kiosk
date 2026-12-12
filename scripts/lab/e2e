@@ -25,8 +25,12 @@ kiosk=
 kiosk_id=
 target_id=
 
+# Each scene is headed by how long the run has gone, so that its output says
+# where the minutes go.
+began=$(date +%s)
 step() {
-  printf '\n== %s\n' "$*" >&2
+  gone=$(($(date +%s) - began))
+  printf '\n== %s (%d:%02d)\n' "$*" "$((gone / 60))" "$((gone % 60))" >&2
 }
 
 no() {

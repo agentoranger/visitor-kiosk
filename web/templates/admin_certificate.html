@@ -16,7 +16,7 @@
   <dt>Key</dt><dd>{{.Key}}, signed with {{.Signature}}</dd>
   <dt>Chain sent with it</dt><dd>{{if .Chain}}{{range $i, $name := .Chain}}{{if $i}}, then {{end}}{{$name}}{{end}}{{else if .SelfSigned}}None is needed{{else}}None. A browser that does not know the issuer warns.{{end}}</dd>
   <dt>Stapling</dt><dd>{{if .Stapling}}The web server staples the certificate's status to each handshake.{{else if .SelfSigned}}Not for a self-signed certificate.{{else}}No: stapling needs the issuer's certificate in the chain, and an issuer that names a status responder.{{end}}</dd>
-  <dt>SHA-256 fingerprint</dt><dd><code>{{.Fingerprint}}</code></dd>
+  <dt>SHA-256 fingerprint</dt><dd><code id="fingerprint">{{.Fingerprint}}</code> {{template "copy" "fingerprint"}}</dd>
 </dl>
 {{if not $.Covered}}<p class="problem">This certificate does not hold <code>{{$.Here}}</code>, the name you are using now, so this browser warned you on the way in.</p>{{end}}
 {{else}}
@@ -39,10 +39,11 @@
 <h2>Certificate Signing Request</h2>
 {{if .Pending}}
 <p class="note">A request is waiting. Give this text to your certificate authority, then upload what it sends back above: no key file is needed, since the key was made here and never left.</p>
-<textarea rows="10" readonly spellcheck="false" aria-label="The signing request">{{.Pending}}</textarea>
+<textarea id="request" rows="10" readonly spellcheck="false" aria-label="The signing request">{{.Pending}}</textarea>
 <div class="filters">
   <a class="button" href="/admin/certificate/request.csr">{{icon "download"}}<span>Download it</span></a>
-  <form method="post" action="/admin/certificate/request/remove"><button>{{icon "deny"}}<span>Drop the request</span></button></form>
+  {{template "copy" "request"}}
+  <form method="post" action="/admin/certificate/request/remove"><button data-confirm="Drop the request? Its key is deleted, and an answer to it can no longer be used.">{{icon "deny"}}<span>Drop the request</span></button></form>
 </div>
 {{else}}
 <p class="note">The key is made on this installation and stays here. You get a signing request (CSR) for your authority, and upload its answer.</p>

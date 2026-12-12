@@ -79,6 +79,9 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **The log of staff actions is the request log.** It names the route's pattern and never the URL, since a search can hold a visitor's name.
 - **The session cookie is `SameSite=Lax`.** A Strict cookie does not survive the redirect back from Microsoft's sign-in.
 - **One Save for the users table.** Roles and sites are a table's worth of small choices, and a button per cell made an afternoon of clicks out of one change of duty. The table is one form with one Save; a promotion is applied before a demotion, so that trading the last local Administrator in one save works. What acts on one account and cannot wait for the rest stays a button on its row: a password, the second factor, disable and enable. A row keeps every button, disabled where it does not apply, so that rows line up.
+- **One script for the staff pages, and it only adds.** The pages had none until four things were wanted that a form cannot do: follow a run as it writes, ask before a revoke, copy a key, and not lose a table of edits to a stray click. One module of at most 150 lines does those, each asked for by an attribute in the HTML, and a page without script is the same page. It sends no form and renders no page: every answer here is a whole page that can change the navigation, the notices and the look, some answers exist once (a kiosk's code, a second factor's key) and some precede a restart, so a script that saved in the background would be a second way of rendering all of that.
+- **A live element is the page asked for again.** The script fetches the address it is on and takes the elements it follows from the answer, as the tablet's script takes the NDA text. No route serves a part of a page, so there is one way a page is made and one test of what it holds. It costs a whole page each second while an update runs: one Administrator, a few minutes, compressed. When nothing is live any more the page is loaded once, whole, and the alerts and whatever else lies around the live elements are the server's again.
+- **A page that watches keeps no session alive.** Home renews its numbers every half minute, and a session renews with every request, so a screen nobody is at would have stayed signed in for its eight hours. The browser marks a script's own request (`Sec-Fetch-Dest: empty`), and such a look is answered without counting as use. After 30 minutes the next look is sent to the sign-in, and the page goes there.
 
 ### Settings and the look
 
@@ -116,7 +119,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **`scripts/release.sh` is the only way a tag is made.** The tag means "this commit passed", which is what a signature would stand in for. There is no Git hook: the workstation has no Go.
 - **2 cores and 1 GB.** The build compiles the SQLite module and peaks near 850 MB, most of it file cache. The service itself holds about 20 MB.
 - **The code for an installation from before the minute run stays for now.** Only pre-release kiosks ever needed it; it goes in a later release.
-- **The update run's output is the service's to read.** The run writes to a file in its own folder, which root owns and the service reads, and the Updates page shows it with a `Refresh` header while a run goes: no script, no socket, no stream. The fetch's output passes a filter that takes a credential out of an address. The file holds one run; the log in `/var/log` keeps them all.
+- **The update run's output is the service's to read.** The run writes to a file in its own folder, which root owns and the service reads, and the Updates page shows it as a console: the staff pages' script asks for the page again each second and adds what is new, and a browser without script gets the page again every other second. No socket, no stream, and no route for the output alone. The fetch's output passes a filter that takes a credential out of an address. The file keeps the last 128 KiB of the runs before the one under way, so that the console scrolls back to a run that failed; ten numbered files and a list to pick from were the alternative, and a console that scrolls is what a person expects. The log in `/var/log` keeps every run.
 - **A look is a mode of the update script, not a second program.** `--check` shares the lock, the fetch and the choice of the target with a real run, so what it names is what Update now builds. It simulates the package upgrade and writes no status, so a look can neither raise nor clear an alert.
 
 ### Backups
@@ -153,7 +156,8 @@ Six direct modules. Each was weighed against writing the thing by hand:
 - **HSTS, the other security headers and an access log as choices.** The headers are the service's and tested with it, and an access log would hold search addresses with visitors' names in them.
 - **A choice among TLS 1.3's cipher suites, or of the order of key exchange groups.** Go offers none of the first, and the second has one right answer.
 - **The container's clock from the staff pages.** Provisioning sets it from the settings file's first site.
-- **A live preview of a palette.** It would need script on a staff page.
+- **A live preview of a palette.** The look is mixed from three colours on the server, and a preview would be a second mixer, in script.
+- **Saving a form in the background, and a search that filters as it is typed.** The first is a second way of rendering every answer; the second is a request per key for what Enter does.
 - **WebP and AVIF, a logo on the staff pages, cropping or dimming a background, the media files in a backup.**
 - **Microsoft Graph for the suggested names.** It needs an application permission in the tenant and one more egress rule.
 - **A count of rounds checked in an Administrator's own PKCS #12 upload.** Only an Administrator can upload one, and root no longer reads such a file.
@@ -171,7 +175,7 @@ Six direct modules. Each was weighed against writing the thing by hand:
 - **Entra ID itself.** The stand-in speaks the same protocol and gets every check wrong in turn in the tests.
 - **Active Directory itself.** What only a domain controller shows: the rule for nested membership (`1.2.840.113556.1.4.1941`), the bit test on `userAccountControl`, the limit of 1,000 entries a search, and the controller's certificate against the pasted authority.
 - **A list of a thousand names on the tablet's own browser,** and a background video on it.
-- **Not held by a test:** the update run's wait for its lock, Caddy's start after its package changed, the service's stop and the log's rotation, which are read from the scripts; and four small behaviours of the tablet's script that the browser test passes over.
+- **Not held by a test:** the update run's wait for its lock, Caddy's start after its package changed, the service's stop and the log's rotation, which are read from the scripts; four small behaviours of the tablet's script that the browser test passes over; and of the staff pages' script, Copy against a real clipboard and the browser's own question when a changed form is left, which it shows only to a person.
 
 ## Before production
 

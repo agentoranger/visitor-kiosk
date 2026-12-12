@@ -38,3 +38,24 @@ func TestEveryIconOfTheLibrary(t *testing.T) {
 		t.Error("an icon the library lacks was returned")
 	}
 }
+
+// Each page's script is one module with a budget of lines. A script that
+// grows past it is a design that went wrong, and the answer is not a
+// higher number here.
+func TestTheScriptsKeepToTheirBudgets(t *testing.T) {
+	for name, budget := range map[string]int{"kiosk.js": 400, "admin.js": 150} {
+		text, err := Files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := strings.Count(string(text), "\n"); lines > budget {
+			t.Errorf("%s has %d lines, over its budget of %d", name, lines, budget)
+		}
+		// A module asks for nothing from anywhere but the service itself.
+		for _, banned := range []string{"import(", "https://", "http://", "eval(", "innerHTML", "document.write"} {
+			if strings.Contains(string(text), banned) {
+				t.Errorf("%s holds %q", name, banned)
+			}
+		}
+	}
+}

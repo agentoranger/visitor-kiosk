@@ -362,8 +362,9 @@ const (
 	ServedFile = "certificate.pem"
 	// UpdateFile is what the last update run left: its notes, line by line.
 	UpdateFile = "status"
-	// OutputFile is everything the update run under way, or the last one,
-	// wrote as it went: the Updates page shows it while the run works.
+	// OutputFile is everything the update run under way wrote as it went,
+	// below the end of what the runs before it wrote: the Updates page shows
+	// it while the run works, and can be scrolled back.
 	OutputFile = "log"
 )
 
@@ -592,11 +593,14 @@ func (d *Desk) Served() (leaf *x509.Certificate, chain []*x509.Certificate) {
 
 // Progress is where an update run, or a look for an update, stands.
 type Progress struct {
-	// Output is what the run under way, or the last one, wrote.
+	// Output is what the run under way, or the last one, wrote, below the
+	// end of what the runs before it wrote.
 	Output string
 	// Busy is a run that was asked for and has yet to start, or one that is
 	// under way.
 	Busy bool
+	// Starting is a run that is on its way and has yet to write a line.
+	Starting bool
 }
 
 // Progress reads the run's output and says whether a run is under way.
@@ -610,6 +614,7 @@ func (d *Desk) Progress(now time.Time) Progress {
 	file, err := os.OpenInRoot(d.answers, OutputFile)
 	if err != nil {
 		p.Busy = p.Busy || starting
+		p.Starting = p.Busy
 		return p
 	}
 	defer file.Close()
@@ -632,12 +637,12 @@ func (d *Desk) Progress(now time.Time) Progress {
 	}
 	p.Output = strings.TrimRight(string(text), "\n")
 	last := p.Output[strings.LastIndexByte(p.Output, '\n')+1:]
-	if info.ModTime().Before(status.Started) {
-		// The output is still the run's before.
-		p.Busy = p.Busy || starting
-	} else if !strings.Contains(last, RunEnded) && now.Sub(info.ModTime()) < Silence {
-		p.Busy = true
-	}
+	// The output is still the run's before, or this run's: then the run is
+	// under way until it wrote its end, or went silent.
+	before := info.ModTime().Before(status.Started)
+	writing := !before && !strings.Contains(last, RunEnded) && now.Sub(info.ModTime()) < Silence
+	p.Busy = p.Busy || writing || before && starting
+	p.Starting = p.Busy && (!writing || p.Output == "")
 	return p
 }
 

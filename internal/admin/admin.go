@@ -33,6 +33,7 @@ import (
 type Store interface {
 	CreateSession(ctx context.Context, user store.User, now time.Time) (string, error)
 	Session(ctx context.Context, id string, now time.Time) (store.User, error)
+	Watching(ctx context.Context, id string, now time.Time) (store.User, error)
 	DeleteSession(ctx context.Context, id string) error
 
 	User(ctx context.Context, id int64) (store.User, error)
@@ -282,10 +283,18 @@ func (h *Handler) Register(mux *http.ServeMux) {
 // signedIn wraps a route that needs a session. Without one the browser is
 // sent to sign in, whatever it asked for: no staff route answers a
 // stranger. The user is read anew for every request, so what an
-// Administrator changed about them holds from the next one on.
+// Administrator changed about them holds from the next one on. A request
+// the page's script makes by itself, to renew what the page shows, is
+// answered and is no use of the session, so that a page left open signs
+// out as any idle one does. The browser says which request is which, in a
+// header no script can set.
 func (h *Handler) signedIn(needs int, run func(http.ResponseWriter, *http.Request, store.User)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := h.store.Session(r.Context(), web.Cookie(r, sessionCookie), h.now())
+		session := h.store.Session
+		if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Dest") == "empty" {
+			session = h.store.Watching
+		}
+		user, err := session(r.Context(), web.Cookie(r, sessionCookie), h.now())
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
@@ -354,7 +363,10 @@ type view struct {
 	// Undecided is what an Administrator has yet to set, each with the
 	// page it is set on.
 	Undecided []todo
-	Page      any
+	// Reload is after how many seconds the page loads itself anew where no
+	// script renews it: zero for a page that stays as it is.
+	Reload int
+	Page   any
 }
 
 // The banner's words for each alert code.
@@ -382,6 +394,9 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request, code int, name, t
 	v := view{
 		Title: title, Static: h.static, Styles: "/look/" + now.Look, Organization: now.Headline(), Nav: h.nav, Section: section, Page: page,
 		User: user.Name, Administrator: user.Administrator(), Account: user.SignsInWithAPassword(), Held: h.owes(user),
+	}
+	if p, ok := page.(interface{ reload() int }); ok {
+		v.Reload = p.reload()
 	}
 	// The backups and the alerts are an Administrator's to act on.
 	if user.Administrator() && !h.owes(user) {

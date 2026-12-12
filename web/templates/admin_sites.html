@@ -37,7 +37,7 @@
       </td>
       <td>{{.Clock}}</td>
       <td>{{.Tablets}}</td>
-      <td><form method="post" action="/admin/sites/{{.Code}}/remove"><button class="danger">Remove</button></form></td>
+      <td><form method="post" action="/admin/sites/{{.Code}}/remove"><button class="danger" data-confirm="Remove the site {{.Code}}? Its expected guests go with it, and so does every Host's assignment to it.">Remove</button></form></td>
     </tr>
     {{end}}
   </tbody>

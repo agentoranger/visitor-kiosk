@@ -3,7 +3,7 @@
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
 {{template "answer" .Answer}}
 
-<form method="post" action="/admin/web" class="cards">
+<form method="post" action="/admin/web" class="cards" data-guard>
   <div class="flow">
   <section class="card stack wide">
   <h2>TLS Versions</h2>

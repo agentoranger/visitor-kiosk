@@ -376,13 +376,17 @@ func TestTheUpdatesPage(t *testing.T) {
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/updates" || after.UpdateNow != before.Serial+1 || !strings.Contains(f.logs.String(), `"changed":"update now"`) {
 		t.Errorf("update now: %d %+v", w.Code, after)
 	}
-	// Until the run has ended the page loads itself again, and offers no
-	// second run: one that is asked for all the same changes nothing.
+	// Until the run has ended the page follows it, by its script or, in a
+	// browser without one, by loading itself again, and offers no second
+	// run: one that is asked for all the same changes nothing.
+	const reload = `<noscript><meta http-equiv="refresh" content="2"></noscript>`
 	follows := func(what string, want ...string) {
 		t.Helper()
 		w := f.request("GET", "/admin/updates", session, nil)
-		if w.Header().Get("Refresh") != "2" || !strings.Contains(w.Body.String(), `<button class="primary" disabled>`) {
-			t.Errorf("%s: the page does not follow the run", what)
+		for _, mark := range []string{reload, `id="run" data-live="1"`, `id="output" data-tail data-live="1"`, `<button class="primary" disabled>`} {
+			if !strings.Contains(w.Body.String(), mark) {
+				t.Errorf("%s: the page does not follow the run: it lacks %s", what, mark)
+			}
 		}
 		for _, text := range want {
 			if !strings.Contains(w.Body.String(), text) {
@@ -390,7 +394,7 @@ func TestTheUpdatesPage(t *testing.T) {
 			}
 		}
 	}
-	follows("asked for", "A run is under way", "Starting.")
+	follows("asked for", "A run is under way", `data-live="1">Update requested, starting.</pre>`)
 	if w = f.request("POST", "/admin/updates/check", session, url.Values{}); w.Code != http.StatusSeeOther || f.system.Request().Serial != after.Serial {
 		t.Errorf("a look while a run is asked for: %d", w.Code)
 	}
@@ -403,7 +407,7 @@ func TestTheUpdatesPage(t *testing.T) {
 		}
 	}
 	output("12:00:01 the run starts (--now)\n12:00:02 fetch the <repository>\n", time.Second)
-	follows("under way", "12:00:02 fetch the &lt;repository&gt;")
+	follows("under way", "12:00:02 fetch the &lt;repository&gt;</pre>")
 	// A run that ended is no longer followed, and neither is one that went
 	// silent without an end. What it wrote stays on the page.
 	for what, write := range map[string]func(){
@@ -412,8 +416,8 @@ func TestTheUpdatesPage(t *testing.T) {
 	} {
 		write()
 		w = f.request("GET", "/admin/updates", session, nil)
-		if w.Header().Get("Refresh") != "" || strings.Contains(w.Body.String(), "A run is under way") || !strings.Contains(w.Body.String(), "fetch the repository") ||
-			strings.Contains(w.Body.String(), " disabled>") {
+		if strings.Contains(w.Body.String(), reload) || strings.Contains(w.Body.String(), "data-live") || strings.Contains(w.Body.String(), "A run is under way") ||
+			!strings.Contains(w.Body.String(), "fetch the repository") || strings.Contains(w.Body.String(), " disabled>") {
 			t.Errorf("a run that %s is still followed, or its output is gone", what)
 		}
 	}

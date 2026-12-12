@@ -509,6 +509,15 @@ func TestSessionsExpire(t *testing.T) {
 		t.Errorf("an idle session: %v", err)
 	}
 
+	// A page that watches is answered, and keeps no session alive.
+	watched, _ := s.CreateSession(ctx, admin, t0)
+	if user, err := s.Watching(ctx, watched, t0.Add(20*time.Minute)); err != nil || user.ID != admin.ID {
+		t.Errorf("a watched session: %+v, %v", user, err)
+	}
+	if _, err := s.Session(ctx, watched, t0.Add(SessionIdle)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a session that was only watched outlived its idle time: %v", err)
+	}
+
 	// A session kept busy still ends after the absolute limit.
 	busy, _ := s.CreateSession(ctx, admin, t0)
 	now := t0

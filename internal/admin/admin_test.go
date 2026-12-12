@@ -102,6 +102,10 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	static, err := fs.Sub(frontend.Files, "static")
+	if err != nil {
+		t.Fatal(err)
+	}
 	eastern, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +167,8 @@ func setup(t *testing.T) *fixture {
 	mux := http.NewServeMux()
 	h.Register(mux)
 	mux.Handle(media.Pattern, library)
+	mux.Handle(web.StaticPattern, web.Static(version, static))
+	mux.Handle(web.LookPattern, web.Styles(static, func() (string, string) { now := f.settings.Get(); return now.Look, now.CSS() }))
 	// The restore takes a megabyte here, and an upload for the tablet's
 	// first page two, so that a test can send more.
 	f.handler = web.Stack(slog.New(slog.NewJSONHandler(f.logs, nil)), map[string]int64{RestorePath: 1 << 20, CertificatePath: MaxCertificate, MediaPath: 2 << 20, BackgroundPath: 2 << 20}, mux)
@@ -976,10 +982,45 @@ func TestVerifyAndTheAlertBanner(t *testing.T) {
 	}
 }
 
+// A page that renews what it shows is answered, and is nobody using the
+// session: the browser marks the requests a script makes, and a session
+// that saw only those ends as an idle one does.
+func TestAPageThatWatchesKeepsNoSessionAlive(t *testing.T) {
+	f := setup(t)
+	watched, used := f.signIn(), f.signIn()
+	byScript := func(r *http.Request) { r.Header.Set("Sec-Fetch-Dest", "empty") }
+	f.now = f.now.Add(20 * time.Minute)
+	if w := f.request("GET", "/admin/", watched, nil, byScript); w.Code != http.StatusOK {
+		t.Fatalf("a page that renews itself: %d", w.Code)
+	}
+	if w := f.request("GET", "/admin/", used, nil); w.Code != http.StatusOK {
+		t.Fatalf("a page someone opened: %d", w.Code)
+	}
+	f.now = f.now.Add(20 * time.Minute)
+	if w := f.request("GET", "/admin/", watched, nil, byScript); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/login" {
+		t.Errorf("a session that was only watched for 40 minutes: %d", w.Code)
+	}
+	if w := f.request("GET", "/admin/", used, nil); w.Code != http.StatusOK {
+		t.Errorf("a session that was used 20 minutes ago: %d", w.Code)
+	}
+	// What a script sends is still a use: only its looks are not.
+	f.now = f.now.Add(20 * time.Minute)
+	if w := f.request("POST", "/admin/setup/dismiss", used, url.Values{}, byScript); w.Code == http.StatusSeeOther && w.Header().Get("Location") == "/admin/login" {
+		t.Fatal("the session ended early")
+	}
+	f.now = f.now.Add(20 * time.Minute)
+	if w := f.request("GET", "/admin/", used, nil); w.Code != http.StatusOK {
+		t.Errorf("a session that sent a form 20 minutes ago: %d", w.Code)
+	}
+}
+
+// The staff pages load one script, the module of this build, and hold
+// nothing inline.
 func TestEveryAdminPageCarriesTheSecurityHeadersAndNothingInline(t *testing.T) {
 	f := setup(t)
 	session := f.signIn()
 	f.checkIn(1, "Jane Doe", "Acme", start)
+	module := `<script type="module" src="/static/` + version + `/admin.js"></script>`
 	inline := []*regexp.Regexp{
 		regexp.MustCompile(`<script`),
 		regexp.MustCompile(`<style`),
@@ -996,8 +1037,13 @@ func TestEveryAdminPageCarriesTheSecurityHeadersAndNothingInline(t *testing.T) {
 		if w.Header().Get("Content-Security-Policy") == "" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("%s: headers %v", target, w.Header())
 		}
+		body := w.Body.String()
+		if strings.Count(body, module) != 1 {
+			t.Errorf("%s does not load the one script", target)
+		}
+		body = strings.Replace(body, module, "", 1)
 		for _, pattern := range inline {
-			if found := pattern.FindString(w.Body.String()); found != "" {
+			if found := pattern.FindString(body); found != "" {
 				t.Errorf("%s holds %q", target, found)
 			}
 		}

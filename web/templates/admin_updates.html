@@ -1,7 +1,8 @@
 {{define "content"}}
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
-{{if .Busy}}<p class="notice" role="status">A run is under way. This page follows it: it loads itself again every other second, through the restart of the service as well.</p>
+<div class="cards" id="run"{{if .Busy}} data-live="1"{{end}}>
+{{if .Busy}}<p class="notice" role="status">A run is under way. What it writes is below, as it writes it.</p>
 {{else}}{{template "answer" .Answer}}{{end}}
 
 <div class="columns">
@@ -31,18 +32,21 @@
 {{end}}
 </section>
 </div>
+</div>
 
 {{if or .Output .Busy}}
 <section class="card">
 <h2>Update Output</h2>
-<p class="note">{{if .Busy}}What the run has written so far, the newest line last.{{else}}What the last run, or the last look, wrote as it went.{{end}}</p>
-<div class="output"><pre>{{if .Output}}{{.Output}}{{else}}Starting.{{end}}</pre></div>
+<p class="note">What the runs wrote as they went, the newest line last. Scroll back for the runs before.</p>
+<div class="output"><pre id="output" data-tail{{if .Busy}} data-live="1"{{end}}>{{.Output}}{{if .Starting}}{{if .Output}}
+{{end}}Update requested, starting.{{end}}</pre></div>
+<p class="actions">{{template "copy" "output"}}</p>
 </section>
 {{end}}
 
 <section class="card">
 <h2>Update Schedule</h2>
-<form method="post" action="/admin/updates" class="stack wide">
+<form method="post" action="/admin/updates" class="stack wide" data-guard>
   <label class="choice"><input type="checkbox" name="automatic"{{if .Updates.Automatic}} checked{{end}}> Update automatically <small>Recommended. With this off nothing is updated, security fixes included, until someone presses Update now.</small></label>
   <label>Start after, on the clock of {{.Zone}}
     <select name="hour">{{range .Hours}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>

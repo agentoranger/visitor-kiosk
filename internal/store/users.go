@@ -344,6 +344,17 @@ const seenEvery = time.Minute
 // SessionIdle, older than SessionAbsolute or a disabled user's is
 // ErrNotFound.
 func (s *Store) Session(ctx context.Context, id string, now time.Time) (User, error) {
+	return s.session(ctx, id, now, true)
+}
+
+// Watching returns the user as Session does and leaves the session as it
+// was: a page that renews what it shows is nobody using it, and a session
+// nobody uses ends when it has been idle for long enough.
+func (s *Store) Watching(ctx context.Context, id string, now time.Time) (User, error) {
+	return s.session(ctx, id, now, false)
+}
+
+func (s *Store) session(ctx context.Context, id string, now time.Time, used bool) (User, error) {
 	if id == "" {
 		return User{}, ErrNotFound
 	}
@@ -359,7 +370,7 @@ func (s *Store) Session(ctx context.Context, id string, now time.Time) (User, er
 	if err != nil {
 		return User{}, err
 	}
-	if last, err := parseTime(seen); err != nil || now.Sub(last) >= seenEvery {
+	if last, err := parseTime(seen); used && (err != nil || now.Sub(last) >= seenEvery) {
 		if _, err := s.write.ExecContext(ctx, "UPDATE admin_session SET last_seen_at = ? WHERE id_hash = ?", formatTime(now), hash); err != nil {
 			return User{}, err
 		}

@@ -2,7 +2,7 @@
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 {{with .Done}}<p class="ok" role="status">{{.}}</p>{{end}}
 
-<form method="post" action="/admin/settings" class="cards">
+<form method="post" action="/admin/settings" class="cards" data-guard>
   <div class="flow">
   <section class="card stack wide">
   <h2>Organization</h2>

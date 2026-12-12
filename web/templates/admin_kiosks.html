@@ -26,7 +26,7 @@
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 </section>
 
-<section class="card">
+<section class="card" id="kiosks"{{if .Waiting}} data-live="5"{{end}}>
 <h2>Registered Kiosks</h2>
 {{if .Rows}}
 <div class="scroll">
@@ -38,7 +38,7 @@
     {{range .Rows}}
     <tr>
       <td>{{.ID}}</td><td>{{.Site}}</td><td>{{.Label}}</td><td>{{.State}}</td>
-      <td>{{if .Active}}<form method="post" action="/admin/kiosks/{{.ID}}/revoke"><button class="danger">Revoke</button></form>{{end}}</td>
+      <td>{{if .Active}}<form method="post" action="/admin/kiosks/{{.ID}}/revoke"><button class="danger" data-confirm="Revoke kiosk {{.ID}}, {{.Label}}? The tablet stops working at once, and has to be registered again to come back.">Revoke</button></form>{{end}}</td>
     </tr>
     {{end}}
   </tbody>

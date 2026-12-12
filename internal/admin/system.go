@@ -389,12 +389,14 @@ type updatesPage struct {
 	// Notes is what the last run left, and Failed whether it failed.
 	Notes  []string
 	Failed bool
-	// Output is what the run under way, or the last one, wrote as it went.
-	// Busy is a run that is under way or about to start: the page then loads
-	// itself again every other second, and offers no second run.
-	Output string
-	Busy   bool
-	Answer answer
+	// Output is what the run under way, or the last one, wrote as it went,
+	// below the end of what the runs before wrote. Busy is a run that is
+	// under way or about to start: the page then follows it, and offers no
+	// second run. Starting is one that has yet to write a line.
+	Output   string
+	Busy     bool
+	Starting bool
+	Answer   answer
 	notice
 }
 
@@ -425,22 +427,25 @@ func (h *Handler) updatesData(updates system.Updates) updatesPage {
 		page.Started = status.Started.In(zone).Format(timeLayout)
 	}
 	progress := h.system.Progress(h.now())
-	page.Output, page.Busy = progress.Output, progress.Busy
+	page.Output, page.Busy, page.Starting = progress.Output, progress.Busy, progress.Starting
 	page.Failed = slices.Contains(page.Notes, web.UpdateFailed)
 	// The alert codes are the service's to read, not a person's.
 	page.Notes = slices.DeleteFunc(page.Notes, func(line string) bool { return line == web.UpdateFailed || line == web.CertificateExpiring })
 	return page
 }
 
-// updatesPage follows a run that is under way: the browser is told to load
-// the page again in two seconds, which needs no script, and the run's output
-// grows on it line by line.
-func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request, user store.User) {
-	page := h.updatesData(h.system.Request().Updates)
-	if page.Busy {
-		w.Header().Set("Refresh", "2")
+// reload has a browser without script load the page again every other
+// second while a run is under way. With script the page renews itself, and
+// keeps the reader's place in the output.
+func (p updatesPage) reload() int {
+	if p.Busy {
+		return 2
 	}
-	h.render(w, r, http.StatusOK, "updates", user, page)
+	return 0
+}
+
+func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request, user store.User) {
+	h.render(w, r, http.StatusOK, "updates", user, h.updatesData(h.system.Request().Updates))
 }
 
 func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store.User) {
