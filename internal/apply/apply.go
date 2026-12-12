@@ -283,6 +283,12 @@ func Run(ctx context.Context, p Paths, tools Tools, now time.Time) error {
 	}
 	defer data.Close()
 	request, asked, problem := readRequest(data)
+	// What is remembered never counts higher than the request does. A request
+	// that was removed, which is the way back from choices that shut everyone
+	// out, counts from one again, and its Update now is one to act on.
+	if problem == "" {
+		st.UpdateNow, st.Check = min(st.UpdateNow, request.UpdateNow), min(st.Check, request.Check)
+	}
 	// A certificate is looked at wherever it lies, with or without a request.
 	offered := exists(data, system.Offered)
 	if _, err := os.Stat(filepath.Join(p.Web, configFile)); asked || offered || err == nil {

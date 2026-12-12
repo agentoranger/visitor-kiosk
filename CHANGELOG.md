@@ -25,6 +25,7 @@ Every staff page works as before in a browser with JavaScript turned off.
 ### Fixed
 
 - **Updates, Web server and Certificate:** root's run starts every minute. It started every other minute, so Update now, an uploaded certificate or a change of the web server could wait a minute where the pages promise seconds.
+- **Updates:** Update now and Check for updates work again after `request.json` was removed, which is the way back from choices of the web server that shut everyone out. Both did nothing until they had been pressed as often as before the removal.
 - **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The banner says that the record failed its check, and Verify names what it could not read.
 - **Restore:** an uploaded file is held to the kiosk's schema in every table, index and trigger, whatever its name. A trigger or an index named like one of SQLite's own was passed over before.
 - **Restore and reset:** a restore over a database with a damaged page goes through, where it was dropped at the restart because the safety copy could not be made. A restart that is stopped while it applies a restore or a reset keeps it for the next start.

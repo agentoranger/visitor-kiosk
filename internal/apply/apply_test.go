@@ -397,6 +397,22 @@ func TestWhenAnUpdateRunStarts(t *testing.T) {
 	if ran := b.run(later.Add(3 * time.Minute)); ran != "" {
 		t.Errorf("after the two ran %q", ran)
 	}
+
+	// The request removed, as the way back from choices that shut everyone
+	// out: the schedule is the default again, and the next Update now, which
+	// counts from one, is one to act on.
+	if err := os.Remove(filepath.Join(b.paths.Data, system.Folder, system.RequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if ran := b.run(later.Add(4 * time.Minute)); ran != "started visitor-update --scheduled" {
+		t.Errorf("without a request ran %q", ran)
+	}
+	if err := b.desk.UpdateNow(); err != nil {
+		t.Fatal(err)
+	}
+	if ran := b.run(later.Add(5 * time.Minute)); ran != "started visitor-update --now" {
+		t.Errorf("Update now after the request was removed ran %q", ran)
+	}
 }
 
 // Root's minute watches: it runs once when cron starts it, and again the
