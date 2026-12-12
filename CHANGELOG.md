@@ -2,6 +2,12 @@
 
 What each release changed, for whoever runs a kiosk. The newest release is first. A kiosk moves to a release by itself on its next update run, or at once with Update now on the Updates page.
 
+## Unreleased
+
+### Added
+
+- **License:** Apache License 2.0 with the Commons Clause. Free to use, change and share; not to sell.
+
 ## v0.11.0 (2026-12-11)
 
 ### Added

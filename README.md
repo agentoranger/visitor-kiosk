@@ -63,3 +63,7 @@ The workstation needs only git and a POSIX shell. Everything is built and tested
 | Understand the design | [docs/DESIGN.md](docs/DESIGN.md) |
 | Know why it is the way it is, and what is still to settle before production | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | Run a kiosk | [deploy/README.md](deploy/README.md) |
+
+## License
+
+Apache License 2.0 with the Commons Clause, in [LICENSE](LICENSE): use it, change it and share it, in a business too. Selling it is the one thing the license does not grant, and that includes selling hosting or support whose value comes mainly from it.
