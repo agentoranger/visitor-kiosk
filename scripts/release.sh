@@ -41,6 +41,9 @@ if [ -n "$last" ]; then
   fi
 fi
 
+# A release says what it changed, for whoever runs a kiosk.
+grep -q "^## $tag " CHANGELOG.md || die "CHANGELOG.md has no section for $tag"
+
 sh scripts/lab/check
 sh scripts/lab/e2e
 

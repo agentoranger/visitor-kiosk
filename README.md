@@ -56,7 +56,7 @@ The workstation needs only git and a POSIX shell. Everything is built and tested
 | `sh scripts/lab/check` | The quality gate: formatting, vet, staticcheck, shellcheck, every test with the race detector, the tablet's page in a headless browser, the handler time budget, govulncheck, a release build. A few minutes. |
 | `sh scripts/lab/e2e` | The whole deployment in fresh containers: setup from a clone alone, a good, a broken and a stray release, sign-ins through stand-ins for Entra ID and Active Directory, a guest's visit, backups over SSH and SMB, a rebuild from a snapshot. Under half an hour. |
 | `sh scripts/lab/show` | Leaves one kiosk running with the working tree's build and prints its address. |
-| `sh scripts/release.sh vX.Y.Z` | Runs the first two, then tags the commit and pushes the tag. Every kiosk builds it on its next run. Nothing else makes a release. |
+| `sh scripts/release.sh vX.Y.Z` | Asks for the release's section in [CHANGELOG.md](CHANGELOG.md), runs the first two, then tags the commit and pushes the tag. Every kiosk builds it on its next run. Nothing else makes a release. |
 
 | To | Read |
 | --- | --- |
