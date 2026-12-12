@@ -258,12 +258,11 @@ func check(ctx context.Context, path string) error {
 		}
 	}
 
-	report, err := verify(ctx, db, nil)
+	// A record that cannot be read is a problem of the report, with its cause.
+	report, _ := verify(ctx, db, nil)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case err != nil:
-		return Refused("The file's record could not be read.")
 	case !report.OK():
 		return Refused("The file's record failed its check: " + report.Problems[0] + ".")
 	}

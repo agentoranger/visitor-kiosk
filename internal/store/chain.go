@@ -133,8 +133,10 @@ func (r *Report) problem(format string, args ...any) {
 // it also says whether the chain still contains it, which is what detects a
 // chain that was rewritten or cut short after the head was recorded.
 //
-// An error means Verify could not read the database, not that the record is
-// broken: that is in the report.
+// A record that cannot be read to its end is a problem of the report like
+// any other: a row that does not decode is a record that was changed, and
+// one that cannot be read is no record to rely on. An error means only that
+// the check was told to stop.
 func (s *Store) Verify(ctx context.Context, recorded *Head) (Report, error) {
 	return verify(ctx, s.read, recorded)
 }
@@ -142,7 +144,18 @@ func (s *Store) Verify(ctx context.Context, recorded *Head) (Report, error) {
 // verify is Verify on any open database: the service's own, or a file that
 // was uploaded for a restore.
 func verify(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
-	var report Report
+	report, err := walk(ctx, db, recorded)
+	if err != nil && ctx.Err() == nil {
+		report.problem("the record could not be read to its end: %v", err)
+		err = nil
+	}
+	return report, err
+}
+
+// walk reads the record once, and returns what it found up to the error that
+// stopped it. The report's head is the last event it read.
+func walk(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
+	report := Report{Head: Head{Hash: visit.GenesisHash}}
 
 	// One read transaction, so that a check-in during the walk cannot make
 	// the events and the details disagree.
@@ -161,16 +174,15 @@ func verify(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
 		return report, err
 	}
 	defer rows.Close()
-	head := Head{Hash: visit.GenesisHash}
 	for rows.Next() {
 		ev, err := scanEvent(rows)
 		if err != nil {
 			return report, err
 		}
-		if err := visit.CheckLink(head.Seq, head.Hash, ev); err != nil {
+		if err := visit.CheckLink(report.Head.Seq, report.Head.Hash, ev); err != nil {
 			report.problem("%v", err)
 		}
-		head = Head{Seq: ev.Seq, Hash: ev.RowHash}
+		report.Head = Head{Seq: ev.Seq, Hash: ev.RowHash}
 		report.Events++
 		if recorded != nil && ev.Seq == recorded.Seq && ev.RowHash == recorded.Hash {
 			found = true
@@ -185,7 +197,6 @@ func verify(ctx context.Context, db *sql.DB, recorded *Head) (Report, error) {
 	if err := rows.Err(); err != nil {
 		return report, err
 	}
-	report.Head = head
 	if recorded != nil {
 		report.Recorded = &found
 		if !found {

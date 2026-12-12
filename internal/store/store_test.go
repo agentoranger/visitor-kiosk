@@ -389,6 +389,16 @@ func TestVerifyDetectsForcedEdits(t *testing.T) {
 			[]string{"DELETE FROM visitor_detail WHERE visit_id = '" + id(1) + "'"},
 			"no purge event says why",
 		},
+		{
+			"an event whose time is no time",
+			[]string{"DROP TRIGGER event_no_update", "UPDATE event SET at = 'never' WHERE seq = 2"},
+			"could not be read to its end",
+		},
+		{
+			"a detail row whose salt is no salt",
+			[]string{"DROP TRIGGER visitor_detail_no_update", "UPDATE visitor_detail SET salt = 'salt' WHERE visit_id = '" + id(1) + "'"},
+			"could not be read to its end",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

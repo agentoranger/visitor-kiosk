@@ -22,6 +22,10 @@ What each release changed, for whoever runs a kiosk. The newest release is first
 
 Every staff page works as before in a browser with JavaScript turned off.
 
+### Fixed
+
+- **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The service starts, the banner says that the record failed its check, and Verify names what it could not read.
+
 ## v0.11.0 (2026-12-11)
 
 ### Added

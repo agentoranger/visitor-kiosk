@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -331,6 +332,57 @@ func TestRunReplacesTheDatabaseAtStartup(t *testing.T) {
 	for _, name := range []string{"pending.db", "pending.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
 			t.Errorf("%s is still there", name)
+		}
+	}
+}
+
+// A record that cannot be read to its end does not keep the service from
+// starting: it serves, and says that the record failed its check.
+func TestRunStartsOnARecordThatCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	p := paths{socket: filepath.Join(dir, "visitor.sock"), data: dir, status: filepath.Join(dir, "status"), passwords: auth.Passwords{Rounds: 1000}}
+	ctx := t.Context()
+	db, err := store.Open(ctx, filepath.Join(dir, "visitor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "visitor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, "INSERT INTO event (type, at, prev_hash, row_hash) VALUES ('check_out', 'never', '', '')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := &safeBuilder{}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, slog.New(slog.NewJSONHandler(logs, nil)), env(seed), "v1.2.3-abc1234", p)
+	}()
+	for range 500 {
+		if strings.Contains(logs.String(), `"msg":"serving"`) {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the service stopped: %v\n%s", err, logs)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	for _, want := range []string{`"msg":"the record failed its check at startup"`, "the record could not be read to its end", `"msg":"serving"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log lacks %s:\n%s", want, logs)
 		}
 	}
 }
