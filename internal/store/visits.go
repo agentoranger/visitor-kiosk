@@ -245,33 +245,114 @@ func (s *Store) StaffCheckOut(ctx context.Context, id string, now time.Time) err
 	})
 }
 
+// Day is a site's day in three numbers.
+type Day struct {
+	Visits   int // checked in since the site's midnight
+	Open     int // of those, still on site
+	Expected int // expected on the day and not yet arrived
+}
+
+// Today counts a site's day: the visits checked in since the given time (the
+// site's midnight), those of them still open, and the guests expected on the
+// day, which is the site's date as text.
+func (s *Store) Today(ctx context.Context, site string, since time.Time, day string) (Day, error) {
+	var d Day
+	err := s.read.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM event c WHERE c.type = 'check_in' AND c.site = ?1 AND c.at >= ?2),
+		(SELECT COUNT(*) FROM event c JOIN event l ON l.seq = `+latestEvent+`
+			WHERE c.type = 'check_in' AND c.site = ?1 AND c.at >= ?2 AND l.type IN ('check_in', 'check_out_undone')),
+		(SELECT COUNT(*) FROM expected_guest WHERE site = ?1 AND day = ?3)`,
+		site, formatTime(since), day).Scan(&d.Visits, &d.Open, &d.Expected)
+	return d, err
+}
+
+// stillOpen is the condition of a visit of a site that was checked in
+// before a time and is still open.
+const stillOpen = `
+	JOIN event l ON l.seq = ` + latestEvent + `
+	WHERE c.type = 'check_in' AND c.site = ? AND c.at < ?
+	  AND l.type IN ('check_in', 'check_out_undone')`
+
+// openBefore looks through all of a site's visits, and openSince through
+// the visits an event was written for after a given one: it starts from
+// those events, so it is as short as they are few.
+const (
+	openBefore = `SELECT c.visit_id FROM event c` + stillOpen + ` ORDER BY c.seq`
+	openSince  = `SELECT c.visit_id FROM event n
+	CROSS JOIN event c ON c.visit_id = n.visit_id` + stillOpen + ` AND n.seq > ? GROUP BY c.seq`
+)
+
+// swept is how far a site's visits were looked through for the close at
+// midnight: up to which event, and for which midnight.
+type swept struct {
+	before time.Time
+	seq    int64
+}
+
 // AutoClose closes every visit of a site that was checked in before the
 // given time (the site's midnight) and is still open, and returns how many.
 // It is written as "bring the state up to now": run twice, or a day late, it
 // closes what is still open and nothing else.
+//
+// It is asked every minute, so it looks on the read pool and takes the one
+// write connection only when there is a visit to close. Once it has looked
+// through all of a site's visits for a midnight, it looks only at the visits
+// an event was written for since: nothing else can have opened again.
 func (s *Store) AutoClose(ctx context.Context, site string, before, now time.Time) (int, error) {
-	closed := 0
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		ids, err := queryIDs(ctx, tx, `SELECT c.visit_id FROM event c
-			JOIN event l ON l.seq = `+latestEvent+`
-			WHERE c.type = 'check_in' AND c.site = ? AND c.at < ?
-			  AND l.type IN ('check_in', 'check_out_undone')
-			ORDER BY c.seq`, site, formatTime(before))
-		if err != nil {
-			return err
+	var head int64
+	if err := s.read.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM event").Scan(&head); err != nil {
+		return 0, err
+	}
+	s.sweeping.Lock()
+	last, again := s.swept[site]
+	s.sweeping.Unlock()
+	query, args := openBefore, []any{site, formatTime(before)}
+	if again && last.before.Equal(before) {
+		if last.seq == head {
+			return 0, nil
 		}
-		for _, id := range ids {
-			if _, err := appendEvent(ctx, tx, visit.Event{
-				VisitID: id, Type: visit.AutoClose, Site: site, At: now,
-			}); err != nil {
+		query, args = openSince, []any{site, formatTime(before), last.seq}
+	}
+	due, err := queryIDs(ctx, s.read, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	closed := 0
+	if len(due) > 0 {
+		err = s.tx(ctx, func(tx *sql.Tx) error {
+			// Asked again inside the transaction: a guest may have checked out
+			// between the look and the write.
+			ids, err := queryIDs(ctx, tx, query, args...)
+			if err != nil {
 				return err
 			}
+			for _, id := range ids {
+				if _, err := appendEvent(ctx, tx, visit.Event{
+					VisitID: id, Type: visit.AutoClose, Site: site, At: now,
+				}); err != nil {
+					return err
+				}
+			}
+			closed = len(ids)
+			return nil
+		})
+		if err != nil {
+			return 0, err
 		}
-		closed = len(ids)
-		return nil
-	})
-	return closed, err
+	}
+	s.sweeping.Lock()
+	s.swept[site] = swept{before: before, seq: head}
+	s.sweeping.Unlock()
+	return closed, nil
 }
+
+// purgeDue selects the visits whose details are still there and that were
+// checked in before a time. It starts from the details, of which there are
+// only as many as the retention period keeps, and not from the check-ins,
+// of which there are as many as the record is long.
+const purgeDue = `SELECT c.visit_id, c.site FROM visitor_detail d
+	CROSS JOIN event c ON c.visit_id = d.visit_id AND c.type = 'check_in'
+	WHERE c.at < ? ORDER BY c.seq`
 
 // Purge deletes the details of every visit checked in before the given time
 // and appends a purge event for each, in one transaction, and returns how
@@ -279,44 +360,52 @@ func (s *Store) AutoClose(ctx context.Context, site string, before, now time.Tim
 // on schedule. The write-ahead log is then emptied, so that the file beside
 // the database does not go on holding the rows as they were: on every
 // call, so that a checkpoint a reader held up is made up for by the next.
+//
+// It is asked every minute, so it looks on the read pool and takes the one
+// write connection only when there is something to purge.
 func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
 	purged := 0
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT c.visit_id, c.site FROM event c
-			JOIN visitor_detail d ON d.visit_id = c.visit_id
-			WHERE c.type = 'check_in' AND c.at < ? ORDER BY c.seq`, formatTime(before))
+	var first string
+	err := s.read.QueryRowContext(ctx, purgeDue+" LIMIT 1", formatTime(before)).Scan(&first, new(string))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if err == nil {
+		err = s.tx(ctx, func(tx *sql.Tx) error {
+			rows, err := tx.QueryContext(ctx, purgeDue, formatTime(before))
+			if err != nil {
+				return err
+			}
+			type due struct{ id, site string }
+			var list []due
+			for rows.Next() {
+				var v due
+				if err := rows.Scan(&v.id, &v.site); err != nil {
+					rows.Close()
+					return err
+				}
+				list = append(list, v)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, v := range list {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM visitor_detail WHERE visit_id = ?", v.id); err != nil {
+					return err
+				}
+				if _, err := appendEvent(ctx, tx, visit.Event{
+					VisitID: v.id, Type: visit.Purge, Site: v.site, At: now,
+				}); err != nil {
+					return err
+				}
+			}
+			purged = len(list)
+			return nil
+		})
 		if err != nil {
-			return err
+			return purged, err
 		}
-		type due struct{ id, site string }
-		var list []due
-		for rows.Next() {
-			var v due
-			if err := rows.Scan(&v.id, &v.site); err != nil {
-				rows.Close()
-				return err
-			}
-			list = append(list, v)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, v := range list {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM visitor_detail WHERE visit_id = ?", v.id); err != nil {
-				return err
-			}
-			if _, err := appendEvent(ctx, tx, visit.Event{
-				VisitID: v.id, Type: visit.Purge, Site: v.site, At: now,
-			}); err != nil {
-				return err
-			}
-		}
-		purged = len(list)
-		return nil
-	})
-	if err != nil {
-		return purged, err
 	}
 	// The checkpoint waits for the readers as long as the busy timeout allows,
 	// and says in its answer, not as an error, when one outlasted it.
@@ -331,7 +420,7 @@ func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
 	return purged, nil
 }
 
-func queryIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+func queryIDs(ctx context.Context, tx queryer, query string, args ...any) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -458,12 +547,20 @@ func (s *Store) Visits(ctx context.Context, f Filter) ([]Visit, error) {
 		query += " AND c.at < ?"
 		args = append(args, formatTime(f.To))
 	}
+	// A page of the newest visits is read from the end of the record until
+	// it is full. The index of a site's check-ins by time would bring every
+	// visit of the site to be sorted first, so it is kept out of that: the
+	// plus sign is how SQLite is told.
+	site := "c.site"
+	if f.Limit > 0 && f.From.IsZero() && f.To.IsZero() {
+		site = "+c.site"
+	}
 	if f.Site != "" {
-		query += " AND c.site = ?"
+		query += " AND " + site + " = ?"
 		args = append(args, f.Site)
 	}
 	if f.Sites != nil {
-		query += " AND c.site IN (" + strings.TrimSuffix(strings.Repeat("?,", len(f.Sites)), ",") + ")"
+		query += " AND " + site + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(f.Sites)), ",") + ")"
 		for _, site := range f.Sites {
 			args = append(args, site)
 		}

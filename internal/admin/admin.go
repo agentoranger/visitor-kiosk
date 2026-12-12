@@ -56,6 +56,7 @@ type Store interface {
 
 	Expect(ctx context.Context, e store.Expected, now time.Time) (store.Expected, error)
 	ExpectedGuests(ctx context.Context, sites []string) ([]store.Expected, error)
+	Today(ctx context.Context, site string, since time.Time, day string) (store.Day, error)
 	ExpectedGuest(ctx context.Context, id string) (store.Expected, error)
 	RemoveExpected(ctx context.Context, id string) error
 

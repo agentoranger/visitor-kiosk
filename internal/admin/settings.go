@@ -109,32 +109,14 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request, user store.User) 
 	for _, site := range sites {
 		codes = append(codes, site.Code)
 	}
-	expected, err := h.store.ExpectedGuests(ctx, codes)
-	if err != nil {
-		h.fail(w, r, err)
-		return
-	}
 	for _, site := range sites {
-		row := siteToday{Site: site}
-		// Every visit of the day, and not only as many as a page shows: the
-		// two numbers are counts.
-		visits, err := h.store.Visits(ctx, store.Filter{Site: site.Code, From: site.Midnight(now)})
+		midnight := site.Midnight(now)
+		day, err := h.store.Today(ctx, site.Code, midnight, midnight.Format(dateLayout))
 		if err != nil {
 			h.fail(w, r, err)
 			return
 		}
-		for _, v := range visits {
-			row.Today++
-			if v.State == store.StateOpen {
-				row.Here++
-			}
-		}
-		day := site.Midnight(now).Format(dateLayout)
-		for _, guest := range expected {
-			if guest.Site == site.Code && guest.Day == day {
-				row.Expected++
-			}
-		}
+		row := siteToday{Site: site, Here: day.Open, Today: day.Visits, Expected: day.Expected}
 		page.Sites = append(page.Sites, row)
 		page.Here, page.Today, page.Expected = page.Here+row.Here, page.Today+row.Today, page.Expected+row.Expected
 	}

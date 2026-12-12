@@ -51,6 +51,8 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **An expected guest's id is random text, and an entry is never edited.** A row number is handed out again, and a tablet that still showed yesterday's list would use up somebody else's entry. Removing and entering again is one form less to keep right.
 - **Migrations only add.** Any older binary runs against any newer schema, so a rollback across several releases is safe with no rule in the binary.
 - **Prepared statements are not kept.** A check-in is answered in under half a millisecond at the 99th percentile without them; keeping them would be a struct of statements and their closing for no gain.
+- **What the scheduler asks every minute is asked of the read pool.** The close at midnight and the purge take the one write connection only when they have found something to write, so a check-in never waits behind a look that finds nothing. The close remembers, in memory, how far it looked through a site for a midnight and then looks only at the visits an event was written for since; the purge starts from the details that are still there. Neither grows with the length of the record, and a test holds each to its query plan.
+- **A page of the newest visits is read from the end of the record.** With a site named, SQLite would take the index of that site's check-ins by time and sort every visit of the site to show eight: measured at 13 ms against a record of 5,000 visits, where reading from the end takes a seventh of a millisecond. The home page counts its day in the database and loads no visit to count it.
 
 ### The tablet
 

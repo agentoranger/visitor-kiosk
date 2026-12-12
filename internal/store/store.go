@@ -46,6 +46,10 @@ type Store struct {
 	dir *os.Root
 	// staging is held while a restore or a reset is being staged.
 	staging sync.Mutex
+	// swept is how far each site was looked through for the close at
+	// midnight, so that a look that is asked every minute stays a short one.
+	sweeping sync.Mutex
+	swept    map[string]swept
 	// tuning is what the database was opened with.
 	tuning Tuning
 }
@@ -72,7 +76,7 @@ func openFile(ctx context.Context, path string, keepCopy bool) (*Store, error) {
 	}
 	write.SetMaxOpenConns(1)
 
-	s := &Store{write: write, path: path, dir: dir, tuning: tuning}
+	s := &Store{write: write, path: path, dir: dir, tuning: tuning, swept: map[string]swept{}}
 	list, err := loadMigrations()
 	if err == nil {
 		err = s.migrate(ctx, list, keepCopy)

@@ -52,7 +52,7 @@ CGO_ENABLED=1 go test -race -count=1 -tags browser ./...
 # is measured without the race detector, which is several times slower, and
 # with the database on the disk, since /tmp may be memory.
 step 'the handler time budget'
-if ! measured=$(TMPDIR=/var/tmp go test -count=1 -tags budget -run TestHandlerTimeBudget -v ./internal/kiosk); then
+if ! measured=$(TMPDIR=/var/tmp go test -count=1 -tags budget -run TestHandlerTimeBudget -v ./internal/kiosk ./internal/admin); then
   printf '%s\n' "$measured"
   exit 1
 fi

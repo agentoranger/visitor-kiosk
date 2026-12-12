@@ -594,3 +594,90 @@ func TestMigrationsAreNumberedInOrder(t *testing.T) {
 		}
 	}
 }
+
+// A site that was looked through for a midnight is looked at again only for
+// what was written since, and a visit that opened again is still closed.
+func TestAutoCloseSeesWhatOpenedAgain(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Left Late", midnight.Add(-2*time.Hour))
+	out := midnight.Add(-5 * time.Second)
+	if err := f.CheckOut(ctx, f.kiosk, id(1), midnight.Add(-24*time.Hour), out); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := f.AutoClose(ctx, "NYC", midnight, midnight); err != nil || closed != 0 {
+		t.Fatalf("with nobody on site: closed %d, %v", closed, err)
+	}
+	// The guest takes the check-out back, after midnight and after the look.
+	if err := f.UndoCheckOut(ctx, f.kiosk, id(1), out.Add(8*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := f.AutoClose(ctx, "NYC", midnight, midnight.Add(time.Minute)); err != nil || closed != 1 {
+		t.Fatalf("after the undo: closed %d, %v", closed, err)
+	}
+	if closed, err := f.AutoClose(ctx, "NYC", midnight, midnight.Add(2*time.Minute)); err != nil || closed != 0 {
+		t.Fatalf("a third look: closed %d, %v", closed, err)
+	}
+	// The next midnight is looked through in full again.
+	f.checkIn(t, 2, "Stayed", midnight.Add(time.Hour))
+	next := midnight.Add(24 * time.Hour)
+	if closed, err := f.AutoClose(ctx, "NYC", next, next); err != nil || closed != 1 {
+		t.Fatalf("the next midnight: closed %d, %v", closed, err)
+	}
+}
+
+func TestTodayCounts(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.checkIn(t, 1, "Yesterday", midnight.Add(-time.Hour))
+	f.checkIn(t, 2, "Here", t0)
+	f.checkIn(t, 3, "Left", t0)
+	if err := f.CheckOut(ctx, f.kiosk, id(3), midnight, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	day := t0.Format(time.DateOnly)
+	for _, e := range []Expected{{Site: "NYC", Day: day, Name: "Due Today"}, {Site: "NYC", Day: "2099-01-01", Name: "Due Later"}, {Site: "STL", Day: day, Name: "Elsewhere"}} {
+		e.Host, e.EnteredBy = "Sam Host", "admin"
+		if _, err := f.Expect(ctx, e, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.Today(ctx, "NYC", midnight, day)
+	if want := (Day{Visits: 2, Open: 1, Expected: 1}); err != nil || got != want {
+		t.Errorf("today: %+v, %v, want %+v", got, err, want)
+	}
+}
+
+// The two looks the scheduler makes every minute are held to plans that do
+// not grow with the length of the record.
+func TestTheMinuteLooksStayShort(t *testing.T) {
+	f := setup(t)
+	plan := func(query string, args ...any) string {
+		rows, err := f.read.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var b strings.Builder
+		for rows.Next() {
+			var a, p, n int
+			var detail string
+			if err := rows.Scan(&a, &p, &n, &detail); err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(detail + "\n")
+		}
+		return b.String()
+	}
+	// The purge starts from the details that are still there.
+	if got := plan(purgeDue, formatTime(t0)); !strings.HasPrefix(got, "SCAN d") {
+		t.Errorf("the purge's look does not start from the details:\n%s", got)
+	}
+	// The close at midnight, once a site was looked through, starts from the
+	// events written since.
+	got := plan(openSince, "NYC", formatTime(t0), 0)
+	if !strings.Contains(got, "SEARCH n USING INTEGER PRIMARY KEY (rowid>?)") || !strings.Contains(got, "SEARCH c USING INDEX event_check_in (visit_id=?)") {
+		t.Errorf("the close at midnight does not start from the events written since:\n%s", got)
+	}
+	t.Logf("purge:\n%sclose:\n%s", plan(purgeDue, formatTime(t0)), got)
+}
