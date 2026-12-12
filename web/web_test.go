@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,6 +62,22 @@ func TestTheScriptsKeepToTheirBudgets(t *testing.T) {
 			if strings.Contains(string(text), banned) {
 				t.Errorf("%s holds %q", name, banned)
 			}
+		}
+	}
+}
+
+// The stylesheets are written for the browsers of today, without a vendor's
+// prefix, but for the one the design names: the tablet's tap highlight, which
+// no standard property takes away.
+func TestTheStylesheetsCarryNoVendorPrefix(t *testing.T) {
+	prefixed := regexp.MustCompile(`-(?:webkit|moz|ms|o|apple)-[a-z-]+`)
+	for name, allowed := range map[string][]string{"admin.css": nil, "kiosk.css": {"-webkit-tap-highlight-color"}} {
+		text, err := Files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := prefixed.FindAllString(string(text), -1); !slices.Equal(found, allowed) {
+			t.Errorf("%s holds %q, and may hold %q", name, found, allowed)
 		}
 	}
 }

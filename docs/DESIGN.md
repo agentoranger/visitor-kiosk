@@ -84,7 +84,7 @@ A tablet in kiosk mode loads a web app from one unprivileged Alpine LXC containe
 
 The only browsers that matter are current Chrome on the managed tablet and a current desktop browser for admins. Write for those and nothing older.
 
-- Plain ES modules, modern CSS (custom properties, nesting, logical properties, `dvh` units), and the system font stack. No transpiling, no polyfills, no vendor prefixes. No inline script or style.
+- Plain ES modules, modern CSS (custom properties, nesting, logical properties, `dvh` units), and the system font stack. No transpiling, no polyfills, and no vendor prefixes but one: the tablet's `-webkit-tap-highlight-color`, which no standard property replaces. No inline script or style.
 - Screen changes use the View Transitions API and respect `prefers-reduced-motion`. Hidden screens are marked `inert`.
 - Network calls use `fetch` with `AbortSignal.timeout`.
 - Inputs set `inputmode`, `autocapitalize`, and `enterkeyhint` so the on-screen keyboard fits each field, and `autocomplete="off"`. No visitor data is written to browser storage.
@@ -217,7 +217,7 @@ These routes, settings, and limits are the contract. Changing one takes an entry
 | `GET /admin/backup`, `POST /admin/backup`, `POST /admin/backup/run` | Admin | The backup schedule and destination, and Back up now |
 | `GET /admin/backup/download` | Admin | A fresh snapshot of the database, as a file |
 | `POST /admin/backup/restore`, `POST /admin/backup/reset` | Admin | Replace the database with an uploaded snapshot, or with an empty one |
-| `GET /admin/users`, `POST /admin/users`, `POST /admin/users/{id}` | Admin | Everyone who may sign in. The first post creates a local account, or saves the whole table at once: every local account's role and every Host's sites. The second acts on one account: a new password, its second factor cleared, disable, enable |
+| `GET /admin/users`, `POST /admin/users`, `POST /admin/users/{id}` | Admin | Everyone who may sign in. The first post creates a local account, or saves the whole table at once: every local account's role and every Host's sites. The second acts on one account: a new password, its second factor cleared, disable, enable. An Administrator's own row is a row like any other: the password and the second factor of one's own account can be set and cleared there too |
 | `GET /admin/sources`, `POST /admin/sources` | Admin | The sign-in sources: Entra ID, Active Directory, and the directory group whose people each site's tablet suggests |
 | `GET /admin/sites`, `POST /admin/sites`, `POST /admin/sites/{code}/remove` | Admin | The sites: add one, name it and set its time zone, remove one that no tablet is registered at |
 | `GET /admin/settings`, `POST /admin/settings` | Admin | The organization's name, the public address, the retention period |
@@ -426,7 +426,7 @@ A restore replaces the database with a snapshot the admin uploads. A reset repla
 - **The record says it happened.** The first event written to the new database is a `restore` or `reset` event whose `replaced head` is the last `row_hash` of the chain it replaced, so the chain itself shows that an earlier record existed and where it ended. The log line names the admin and both heads. The admin who did it can remove neither.
 - **Each asks twice.** Each has its own form and needs the admin to type the service's host name before the button works. The browser holds the field to that name with no script, and the server checks it again before it reads the file.
 - **Everyone signs in again afterwards.** A restore brings the users of the snapshot with it. After a reset there are no users, so the first account is made again, with its default password.
-- **A restore keeps the tablets of this installation as they are.** A tablet enrolled here stays enrolled, whether or not the snapshot knew it, and one that was revoked here stays revoked: a restore registers no kiosk again and undoes no revocation. After a reset every tablet shows the attention page until an NDA text is published and the tablet is enrolled again.
+- **A restore keeps the tablets of this installation as they are.** A tablet enrolled here stays enrolled, whether or not the snapshot knew it, and one that was revoked here stays revoked: a restore registers no kiosk again and undoes no revocation that this installation knows of. A tablet that only the snapshot knows stays as the snapshot has it: on an installation that holds no row for it, a rebuilt kiosk or one after a reset, the snapshot's enrollments come back, a tablet that was revoked after the snapshot among them, and it is revoked there again on the Kiosks page. After a reset every tablet shows the attention page until an NDA text is published and the tablet is enrolled again.
 
 What a restore cannot promise: an admin can upload a database whose chain was rebuilt from the start, and it will pass Verify. That is the limit stated for the chain in "The record", and the same anchors answer it: the `restore` event and the log line cannot be avoided, and a head recorded before the restore will not be found in a rebuilt chain.
 

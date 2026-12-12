@@ -68,6 +68,8 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **A live element is the page asked for again,** and no route serves a part of a page: there is one way a page is made and one test of what it holds. The price is a whole page each second while an update runs: one Administrator, a few minutes, compressed.
 - **A page that watches keeps no session alive.** A session renews with every request, so a page that renews its own numbers would keep a screen nobody is at signed in for its eight hours.
 
+- **An Administrator's own row on the Users page works like any other.** The page sets the password and clears the second factor of the account that is signed in as well. A sole Administrator who lost the phone with the second factor has a session and no code: that row is the way on without root in the container, and whoever holds an Administrator's session can do the same to every other account anyway.
+
 ### Settings and the look
 
 - **Whoever needs a setting asks for it.** The settings of a moment sit behind one atomic pointer, and a reader takes them as it needs them. The sign-in sources and the backups, which import nothing of the settings, are given a function to ask with. A notifier that pushed two values into them was a second way to learn of a change, with one subscriber.
@@ -78,6 +80,8 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **Fixed paths.** The socket and the data directory are not settings: nothing ever sets them to anything else.
 - **The setup checklist can be dismissed.** An installation may leave a step out on purpose: no backups in a trial, no retention period where the record is kept for good. Any Administrator dismisses it, for every Administrator and for good. The notices of backups that are off and of the two undecided settings stay on the pages whatever the checklist shows.
 - **The staff pages are one table,** `pages` in `internal/admin`: a new page is a row, a template and its routes. What a page says about a change, the problem or that it was made, is one embedded type. The helpers that show a page again stay each page's own: each builds its page from different things, and one generic helper would only move that difference into its arguments.
+
+- **One vendor prefix.** The pages are written without them, and a test holds both stylesheets to it. The tablet's `-webkit-tap-highlight-color` is the exception: a tablet's browser flashes every tap without it, and no standard property takes the flash away. The staff pages had two, a font name that `system-ui` covers and a text-size rule for a phone turned on its side, and lost both.
 
 ### The container and root's run
 
