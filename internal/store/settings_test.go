@@ -10,7 +10,7 @@ func TestSitesKeepTheirOrderAndGoOnlyWithoutATablet(t *testing.T) {
 	ctx := t.Context()
 	f := setup(t) // one kiosk, enrolled at NYC
 	nyc := Site{Code: "NYC", Name: "New York", Zone: "America/New_York"}
-	stl := Site{Code: "STL", Name: "Warner Robins", Zone: "America/Chicago"}
+	stl := Site{Code: "STL", Name: "Saint Louis", Zone: "America/Chicago"}
 	for _, site := range []Site{nyc, stl, {Code: "ANX", Name: "Annex", Zone: "UTC"}} {
 		if err := f.PutSite(ctx, site); err != nil {
 			t.Fatal(err)

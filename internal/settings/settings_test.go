@@ -53,7 +53,7 @@ func TestAChangeIsReadBackAndToldToWhoeverAsked(t *testing.T) {
 	if err := live.SaveSite(ctx, "NYC", "", "America/New_York"); err != nil {
 		t.Fatal(err)
 	}
-	if err := live.SaveSite(ctx, "STL", " Warner   Robins ", " America/Chicago "); err != nil {
+	if err := live.SaveSite(ctx, "STL", " Saint   Louis ", " America/Chicago "); err != nil {
 		t.Fatal(err)
 	}
 	if err := live.SaveGeneral(ctx, "Example Aerospace", "https://visitor.example.com/", "90"); err != nil {
@@ -70,7 +70,7 @@ func TestAChangeIsReadBackAndToldToWhoeverAsked(t *testing.T) {
 	}
 	nyc, _ := now.Site("NYC")
 	stl, _ := now.Site("STL")
-	if nyc.Label() != "NYC" || stl.Label() != "Warner Robins (STL)" || stl.Zone.String() != "America/Chicago" || now.Zone().String() != "America/New_York" {
+	if nyc.Label() != "NYC" || stl.Label() != "Saint Louis (STL)" || stl.Zone.String() != "America/Chicago" || now.Zone().String() != "America/New_York" {
 		t.Errorf("the sites: %+v %+v", nyc, stl)
 	}
 	if now.Headline() != "Example Aerospace" || now.Callback() != "https://visitor.example.com/admin/callback" || now.Retention != 90*24*time.Hour {
