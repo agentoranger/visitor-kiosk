@@ -7,7 +7,7 @@
 set -eu
 official=$1
 name=$2
-mirror=http://download.proxmox.com/images
+mirror=https://download.proxmox.com/images
 work=/tmp/lab-template
 
 command -v xz >/dev/null 2>&1 || {

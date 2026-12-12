@@ -17,6 +17,11 @@ set -eu
 . "$(dirname "$0")/template.sh"
 
 keep=${1:-}
+# Anything else is refused: a mistyped --keep would destroy what was to stay.
+case $keep in
+'' | --keep) ;;
+*) die 'usage: scripts/lab/e2e [--keep]' ;;
+esac
 smb_password='lab-Share-9 pass'
 releases=/usr/local/lib/visitor
 update=/etc/periodic/daily/visitor-update
@@ -283,13 +288,24 @@ in_kiosk "grep -l -e Lovelace -e ada@example -e Hamilton$typed /var/log/visitor/
   no 'a log names a guest or holds a password'
 in_kiosk 'su -s /bin/sh visitor -c "echo x >>/var/log/visitor/visitor.log" 2>/dev/null' &&
   no 'the service can write its own log file'
-in_kiosk "su -s /bin/sh visitor -c 'cat /etc/visitor/visitor.env /etc/visitor/deploy_key /etc/visitor/tls/key.pem' 2>/dev/null" &&
-  no 'the service can read a secret that is not its own'
+in_kiosk "su -s /bin/sh visitor -c 'cat /etc/alpine-release' >/dev/null 2>&1" ||
+  no 'nothing can be tried as the service: su ran no command as visitor'
+# One file at a time: cat fails when any one of several cannot be read. The
+# deploy key is there for a private repository alone, which the lab's is not.
+for secret in /etc/visitor/visitor.env /etc/visitor/tls/key.pem /etc/visitor/deploy_key; do
+  in_kiosk "test -f $secret" || {
+    [ "$secret" = /etc/visitor/deploy_key ] || no "the secret $secret is not there to be tried"
+    continue
+  }
+  in_kiosk "su -s /bin/sh visitor -c 'cat $secret' >/dev/null 2>&1" &&
+    no "the service can read $secret, a secret that is not its own"
+done
 in_kiosk "su -s /bin/sh visitor-build -c 'ls /var/lib/visitor' 2>/dev/null" &&
   no 'the build user can read the data directory'
-listening=$(in_kiosk "netstat -ltn | awk 'NR > 2 { print \$1 \":\" \$4 }' | sed 's/:.*:/:/' | sort -u | tr '\n' ' '")
-# Port 22 is the lab template's SSH server, which the harness works through.
-# Nothing listens on UDP but the lab's DHCP client.
+listening=$(in_kiosk "netstat -ltun | awk 'NR > 2 { print \$1 \":\" \$4 }' | sed 's/:.*:/:/' | sort -u | tr '\n' ' '" |
+  sed 's/udp:546 //; s/udp:68 //')
+# Port 22 is the lab template's SSH server, which the harness works through,
+# and the two UDP ports taken out above are the lab's DHCP clients.
 [ "$listening" = 'tcp:22 tcp:443 tcp:80 ' ] || no "the container listens on: $listening"
 # Every line this prints is something wrong.
 wrong=$(

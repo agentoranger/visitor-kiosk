@@ -80,9 +80,6 @@ fi
 tag=$(in_builder release)
 (cd "$LAB_ROOT" && tar --owner=0 --group=0 -cf - deploy) | in_kiosk 'rm -rf /root/deploy && tar -xf - -C /root'
 in_kiosk 'sh /root/deploy/provision/provision.sh' >&2
-# A release that cannot start is rolled back by the run itself, and the
-# question below then gets the release before it for an answer.
-in_kiosk '/etc/periodic/daily/visitor-update --now' >&2 || true
 
 # The kiosk is asked the way the person's browser will ask it: from here, by
 # its name, trusting the authority that signed its certificate.
