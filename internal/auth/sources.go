@@ -146,6 +146,11 @@ type Sources struct {
 	// were not.
 	fault error
 
+	// saving is held by the one Save that writes. Two at one moment would
+	// write the same new file, and what is held here could end as one's
+	// while the file is the other's.
+	saving sync.Mutex
+
 	mu       sync.Mutex
 	settings Settings
 	// provider is Entra ID's configuration, read when the first user signs
@@ -242,6 +247,8 @@ func (s *Sources) write(name string, body []byte) error {
 // Save checks and stores the settings. A secret is stored when one is
 // given, and the stored one stays when none is.
 func (s *Sources) Save(settings Settings, secret, password string) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	settings = settings.tidy()
 	for _, given := range []string{secret, password} {
 		if len(given) > 1024 || !utf8.ValidString(given) || strings.ContainsFunc(given, unicode.IsControl) {

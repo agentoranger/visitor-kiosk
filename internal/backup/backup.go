@@ -228,6 +228,10 @@ type Service struct {
 
 	// running is held by the one backup that runs.
 	running sync.Mutex
+	// saving is held by the one Save that writes. Two at one moment would
+	// write the same new file, and what is held here could end as one's
+	// while the file is the other's.
+	saving sync.Mutex
 
 	mu       sync.Mutex
 	settings Settings
@@ -371,6 +375,8 @@ func (s *Service) Notice() string {
 // given, and the stored one stays when none is. forget drops the recorded
 // SSH host key, for a target that was rebuilt.
 func (s *Service) Save(ctx context.Context, settings Settings, password string, forget bool) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	if err := settings.check(); err != nil {
 		return err
 	}
