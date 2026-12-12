@@ -608,6 +608,20 @@ func TestACrossSiteRequestIsRefused(t *testing.T) {
 			t.Errorf("POST %s from another site: %d", path, w.Code)
 		}
 	}
+	// The forms above are the ones whose effect is looked for below. Every
+	// other route that changes something is refused as well: the table is
+	// walked, with a wildcard filled in.
+	wildcard := regexp.MustCompile(`\{[a-z]+\}`)
+	for _, route := range f.admin.routes() {
+		method, pattern, _ := strings.Cut(route.pattern, " ")
+		if method != "POST" {
+			continue
+		}
+		path := wildcard.ReplaceAllString(pattern, "1")
+		if w := f.request("POST", path, session, url.Values{}, crossSite); w.Code != http.StatusForbidden {
+			t.Errorf("POST %s from another site: %d", path, w.Code)
+		}
+	}
 	if list, _ := f.store.NDAs(t.Context()); len(list) != 1 {
 		t.Error("a cross-site request published an NDA text")
 	}
