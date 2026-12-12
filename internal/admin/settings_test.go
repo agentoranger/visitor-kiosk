@@ -251,7 +251,7 @@ func TestTheHomePage(t *testing.T) {
 	for _, want := range []string{"<strong>1</strong><span>on site now</span>", "<strong>1</strong><span>checked in today</span>", "<strong>0</strong><span>still expected today</span>",
 		"Jane Doe", "Thursday, December 10", "<td>NYC</td><td>1</td><td>1</td><td>0</td>", "<td>STL</td><td>0</td><td>0</td><td>0</td>",
 		// An Administrator is shown the way to a working lobby, and what of it is done.
-		"Setup Checklist", "4 of 6 done.", `<a href="/admin/settings">Settings</a>`, `<a href="/admin/" aria-current="page">`} {
+		"Setup Checklist", "4 of 6 steps completed.", "Configure external backups", `action="/admin/setup/dismiss"`, `<a href="/admin/settings">Settings</a>`, `<a href="/admin/" aria-current="page">`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the Administrator's home page lacks %s", want)
 		}
@@ -269,5 +269,23 @@ func TestTheHomePage(t *testing.T) {
 	nowhere := f.request("GET", "/admin/", f.as("nowhere"), nil).Body.String()
 	if strings.Contains(nowhere, "Jane Doe") || !strings.Contains(nowhere, "No site is assigned to you yet.") {
 		t.Error("the home page of a Host without a site")
+	}
+}
+
+func TestTheSetupChecklistIsDismissed(t *testing.T) {
+	f := setup(t)
+	session := f.signIn()
+	f.local("here", store.RoleHost, "NYC")
+	if w := f.request("POST", "/admin/setup/dismiss", f.as("here"), nil); w.Code != http.StatusForbidden {
+		t.Errorf("a Host dismissing the checklist: %d", w.Code)
+	}
+	if page := f.request("GET", "/admin/", session, nil).Body.String(); !strings.Contains(page, "Setup Checklist") {
+		t.Fatal("the checklist is gone before an Administrator dismissed it")
+	}
+	if w := f.request("POST", "/admin/setup/dismiss", session, nil); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/" {
+		t.Fatalf("dismissing the checklist: %d", w.Code)
+	}
+	if page := f.request("GET", "/admin/", session, nil).Body.String(); strings.Contains(page, "Setup Checklist") || !strings.Contains(page, "on site now") {
+		t.Error("the home page after the checklist was dismissed")
 	}
 }

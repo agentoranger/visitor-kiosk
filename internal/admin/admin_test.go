@@ -427,6 +427,7 @@ var adminRoutes = []struct {
 	{"GET", "/admin/account", "/admin/account", self},
 	{"POST", "/admin/account", "/admin/account", self},
 	{"GET", "/admin/{$}", "/admin/", staff},
+	{"POST", "/admin/setup/dismiss", "/admin/setup/dismiss", admin},
 	{"GET", "/admin/visits", "/admin/visits", staff},
 	{"GET", "/admin/visits/{id}", "/admin/visits/3f2b8c1e-5d4a-4f6b-9a7c-000000000001", staff},
 	{"POST", "/admin/visits/{id}/checkout", "/admin/visits/3f2b8c1e-5d4a-4f6b-9a7c-000000000001/checkout", staff},

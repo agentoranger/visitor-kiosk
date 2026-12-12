@@ -207,6 +207,7 @@ func (h *Handler) routes() []route {
 		{pattern: "POST /admin/account", needs: self, run: h.changeAccount},
 
 		{pattern: "GET /admin/{$}", needs: staff, run: h.home},
+		{pattern: "POST /admin/setup/dismiss", needs: admin, run: h.dismissSetup},
 		{pattern: "GET /admin/visits", needs: staff, run: h.visits},
 		{pattern: "GET /admin/visits/{id}", needs: staff, run: h.record},
 		{pattern: "POST /admin/visits/{id}/checkout", needs: staff, run: h.checkOut},

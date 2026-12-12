@@ -85,6 +85,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 - **A reset keeps the sites, the settings and the look.** How the installation is set up is not test data.
 - **The theme is data, never a rule.** A colour is seven characters that parse as hex, and every other choice is one of a fixed few words, so the Appearance page is no way to write CSS into every page. A palette nobody could read is refused.
 - **Fixed paths.** The socket and the data directory are not settings: nothing ever sets them to anything else.
+- **The setup checklist can be dismissed.** It goes away by itself once every step is complete, and an installation may leave one out on purpose: no backups in a trial, no retention period where the record is kept for good. Any Administrator dismisses it, for every Administrator, and it does not come back; the notice of backups that are off and the two undecided settings stay on the pages whatever the checklist shows.
 
 ### The container and root's run
 

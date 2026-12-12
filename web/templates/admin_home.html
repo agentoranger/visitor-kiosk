@@ -2,11 +2,12 @@
 {{if .Steps}}
 <section class="card">
 <h2>Setup Checklist</h2>
-<p class="note">{{.StepsDone}} of {{len .Steps}} done. This list goes away once every step is.</p>
+<p class="note">{{.StepsDone}} of {{len .Steps}} steps completed. This checklist is dismissed once all steps are complete.</p>
 <ol class="steps">
   {{range .Steps}}<li{{if .Done}} class="done"{{end}}>{{if .Done}}{{icon "complete"}}{{else}}{{icon "wait"}}{{end}}<span>{{.Text}}</span>{{if not .Done}} <a href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
   {{end}}
 </ol>
+<form method="post" action="/admin/setup/dismiss" class="actions"><button>{{icon "deny"}}<span>Dismiss</span></button></form>
 </section>
 {{end}}
 

@@ -194,7 +194,8 @@ These routes, settings, and limits are the contract. Changing one takes an entry
 | `GET /admin/login`, `POST /admin/login`, `POST /admin/logout` | Any | The sign-in page, sign-in with a name and a password, and sign-out |
 | `GET /admin/login/oidc`, `GET /admin/callback` | Any | Sign-in through Entra ID |
 | `GET /admin/account`, `POST /admin/account` | Staff | One's own account: a local account's password, and the second factor of an account that signs in with a password |
-| `GET /admin/` | Staff | Home: today at the user's sites, the latest visits, and for an Administrator the steps a new installation still needs |
+| `GET /admin/` | Staff | Home: today at the user's sites, the latest visits, and for an Administrator the setup checklist: the steps a new installation still needs, each with its page, until all are complete or an Administrator dismisses it |
+| `POST /admin/setup/dismiss` | Admin | Takes the setup checklist off the home page for good |
 | `GET /admin/visits`, `GET /admin/visits/{id}` | Staff | Search, and the visit record view |
 | `POST /admin/visits/{id}/checkout` | Staff | Close an open visit for a guest who left without the tablet |
 | `GET /admin/export.csv` | Staff | Date-range export |

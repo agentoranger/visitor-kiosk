@@ -42,6 +42,7 @@ const (
 	keyWelcome      = "welcome"
 	keyBackground   = "background"
 	keyBackdrop     = "backdrop"
+	keySetupDone    = "setup_dismissed"
 )
 
 // The limits of what can be entered.
@@ -116,6 +117,9 @@ type Current struct {
 	Backdrop string
 	// Media is the logo and the background that were uploaded.
 	Media media.Shown
+	// SetupDismissed is whether an Administrator dismissed the setup
+	// checklist of the home page before every step of it was complete.
+	SetupDismissed bool
 	// Look names the stylesheets for this build and this theme, and
 	// changes with everything else a page shows that is set here.
 	Look string
@@ -227,6 +231,7 @@ func (l *Live) reload(ctx context.Context) error {
 		}
 	}
 	c.Welcome = values[keyWelcome]
+	c.SetupDismissed = values[keySetupDone] != ""
 	c.Media = l.media.Shown()
 	c.Backdrop = values[keyBackdrop]
 	if !web.ValidColor(c.Backdrop) {
@@ -360,6 +365,13 @@ func (l *Live) SaveGeneral(ctx context.Context, organization, address, retention
 	}
 	return l.change(ctx, func() error {
 		return l.store.PutSettings(ctx, map[string]string{keyOrganization: organization, keyAddress: address, keyRetention: retention})
+	})
+}
+
+// DismissSetup stores that the setup checklist is no longer to be shown.
+func (l *Live) DismissSetup(ctx context.Context) error {
+	return l.change(ctx, func() error {
+		return l.store.PutSettings(ctx, map[string]string{keySetupDone: "1"})
 	})
 }
 

@@ -93,7 +93,7 @@ type homePage struct {
 	Here, Today, Expected int
 	Recent                []visitRow
 	// Steps is the way from a new installation to a working lobby, for an
-	// Administrator, until every step is done.
+	// Administrator, until every step is complete or one of them dismisses it.
 	Steps     []todo
 	StepsDone int
 	NoSites   bool
@@ -152,7 +152,7 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request, user store.User) 
 			})
 		}
 	}
-	if user.Administrator() {
+	if user.Administrator() && !h.settings.Get().SetupDismissed {
 		steps, err := h.steps(r, user)
 		if err != nil {
 			h.fail(w, r, err)
@@ -170,6 +170,17 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request, user store.User) 
 	h.render(w, r, http.StatusOK, "home", "Home", user, page)
 }
 
+// dismissSetup takes the setup checklist off the home page for good, for
+// an installation that leaves a step of it out on purpose.
+func (h *Handler) dismissSetup(w http.ResponseWriter, r *http.Request, _ store.User) {
+	if err := h.settings.DismissSetup(r.Context()); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	changed(r, "setup checklist dismissed")
+	http.Redirect(w, r, "/admin/", http.StatusSeeOther)
+}
+
 // steps is what a new installation needs before its lobby works and its
 // record is safe, in the order it is done in.
 func (h *Handler) steps(r *http.Request, user store.User) ([]todo, error) {
@@ -185,15 +196,15 @@ func (h *Handler) steps(r *http.Request, user store.User) ([]todo, error) {
 	}
 	enrolled := slices.ContainsFunc(tablets, func(k store.Kiosk) bool { return !k.EnrolledAt.IsZero() && k.RevokedAt.IsZero() })
 	steps := []todo{
-		{Text: "Name your organization, which the tablet welcomes guests to", Link: "/admin/settings", LinkText: "Settings", Done: now.Organization != ""},
-		{Text: "Add the site the lobby is at, with its time zone", Link: "/admin/sites", LinkText: "Sites", Done: len(now.Sites) > 0},
-		{Text: "Publish the agreement guests accept", Link: "/admin/nda", LinkText: "NDA text", Done: published},
-		{Text: "Register the lobby's tablet and enroll it", Link: "/admin/kiosks", LinkText: "Kiosks", Done: enrolled},
-		{Text: "Decide how long a visitor's details are kept", Link: "/admin/settings", LinkText: "Settings", Done: now.Retention > 0},
-		{Text: "Send backups somewhere outside this container", Link: "/admin/backup", LinkText: "Backups", Done: h.backup.Notice() == ""},
+		{Text: "Configure your organization name", Link: "/admin/settings", LinkText: "Settings", Done: now.Organization != ""},
+		{Text: "Configure a site and its time zone", Link: "/admin/sites", LinkText: "Sites", Done: len(now.Sites) > 0},
+		{Text: "Publish the visitor agreement", Link: "/admin/nda", LinkText: "NDA text", Done: published},
+		{Text: "Register and enroll a kiosk device", Link: "/admin/kiosks", LinkText: "Kiosks", Done: enrolled},
+		{Text: "Configure the visitor data retention policy", Link: "/admin/settings", LinkText: "Settings", Done: now.Retention > 0},
+		{Text: "Configure external backups", Link: "/admin/backup", LinkText: "Backups", Done: h.backup.Notice() == ""},
 	}
 	if user.SignsInWithAPassword() {
-		steps = append(steps, todo{Text: "Protect your own account with a second factor", Link: "/admin/account", LinkText: "Your account", Done: len(user.TOTPKey) > 0})
+		steps = append(steps, todo{Text: "Enable two-factor authentication for your account", Link: "/admin/account", LinkText: "Your account", Done: len(user.TOTPKey) > 0})
 	}
 	return steps, nil
 }
