@@ -58,7 +58,7 @@ A tablet in kiosk mode loads a web app from one unprivileged Alpine LXC containe
 | Component | Choice | Notes |
 | --- | --- | --- |
 | Tablet | Android, locked to one URL in a kiosk browser | Managed and updated by MDM, in a maintenance window. No app code on the device. |
-| Container | Unprivileged Alpine LXC on a Proxmox host, on a server network | A host name of its own, such as `visitor.example.com`. 2 vCPU, 1 GB RAM, 4 GB disk. The build that runs inside it sets the size: the service itself holds under 20 MB. |
+| Container | Unprivileged Alpine LXC on a Proxmox host, on a server network | A host name of its own, such as `visitor.example.com`. 2 vCPU, 1 GB RAM, 4 GB disk. The build that runs inside it sets the size: the service itself holds about 20 MB. |
 | TLS and proxy | Caddy from the Alpine package repository | Stock build only, no plugins, so `apk` can update it. Listens on 443, redirects 80. Its defaults, each of which an Administrator may change on the Web server page, are in "Configuration". |
 | Service | One static Go binary, `CGO_ENABLED=0`, assets embedded with `embed` | Runs as a dedicated non-root user under OpenRC's `supervise-daemon`. Listens on a Unix socket that only Caddy can reach. |
 | Database | SQLite, WAL mode, `STRICT` tables | One file in `/var/lib/visitor/`. |
@@ -71,14 +71,14 @@ A tablet in kiosk mode loads a web app from one unprivileged Alpine LXC containe
 - Use the newest standard library API that Go 1.27 offers in place of hand-rolled or third-party code: `http.CrossOriginProtection`, `os.Root`, `crypto/rand.Text` for tokens, `signal.NotifyContext`, `sync.WaitGroup.Go`, `slices` and `maps`, and `testing/synctest` for anything time-dependent.
 - Pass `context.Context` as the first argument through every request path and every database call.
 - Open the database twice through `database/sql`: one handle capped at a single connection for writes, whose transactions begin immediate, and one read-only pool.
-- SQLite runs with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` and the kiosk's own `application_id`, none of which is a choice. `synchronous` is FULL, since durability wins over write speed at this volume, and the page cache, the `busy_timeout` and the checkpoint size are SQLite's own. Those four an Administrator may set on the Database page, each from a fixed few values, `synchronous=OFF` not among them, and they hold from the next start.
+- SQLite runs with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` and the kiosk's own `application_id`, none of which is a choice. `synchronous` is FULL, since durability wins over write speed at this volume, the page cache and the checkpoint size are SQLite's own, and the wait for a lock, `busy_timeout`, is 5 seconds. Those four an Administrator may set on the Database page, three from a fixed few values, `synchronous=OFF` not among them, and the wait as 1 to 60 seconds, and they hold from the next start.
 - One in-process scheduler runs all periodic work: the midnight auto-close, the retention purge, session expiry, the daily chain head log line, the backup when an admin has scheduled one, the removal of expired safety copies and of expected guests whose day has passed, the daily read of the directory groups, the check whether an Administrator has the password it was given, and the read of the last update run's outcome. Every job is written as "bring the state up to now", is safe to run twice, and runs once at startup, so a job missed while the service was down is caught up with no extra code.
 - Security headers are set in one Go middleware, not in Caddy, so they are tested with the handlers.
 - Set `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, `IdleTimeout`, and `MaxHeaderBytes` on the server. Wrap every request body in `http.MaxBytesReader`.
 - Shut down gracefully on SIGTERM: stop accepting, drain in-flight requests, checkpoint the WAL, close the database.
 - Startup is the only code that opens the database. It applies any pending restore or reset, then migrations, then verifies the chain, and only then serves.
 - What an Administrator sets in the database is read through one package, `internal/settings`. A change holds from the next request on, with no restart. Nothing of it is required to start: an installation with nothing set serves its staff pages and says on them what is undecided. "Configuration" says where every setting is kept and what stays root's to write.
-- `/healthz` is the one status route. It answers 200 while the process is up and the database is writable, and 503 otherwise. Its JSON body carries `status` (`ok` or `degraded`), `version` (the build's tag and commit), `nda` (the id of the current NDA text), `look` (the name of the stylesheets, which changes with the build, the theme and the organization's name), and `alerts`, a list of fixed codes: `chain_broken`, `update_failed`, `certificate_expiring`, `backup_failed`, `default_password`, `directory_failed`. It returns no visitor data.
+- `/healthz` is the one status route. It answers 200 while the process is up and the database is writable, and 503 otherwise. Its JSON body carries `status` (`ok` or `degraded`), `version` (the build's tag and commit), `nda` (the id of the current NDA text), `look` (the name of the stylesheets, which changes with the build and with everything the Appearance page and the organization's name put on a page: the theme, the welcome line, the logos and the background), and `alerts`, a list of fixed codes: `chain_broken`, `update_failed`, `certificate_expiring`, `backup_failed`, `default_password`, `directory_failed`. It returns no visitor data.
 
 ### Frontend rules (**must**)
 
@@ -101,7 +101,7 @@ The only browsers that matter are current Chrome on the managed tablet and a cur
 
 ## Guest flow
 
-The kiosk page is one HTML document holding all four screens. JavaScript moves between them with no network request, and the whole visit is sent in one request at the end. Check-in should take under 60 seconds, not counting time spent reading the NDA.
+The kiosk page is one HTML document holding all six screens. A typed check-in passes four of them with no network request between them, and the whole visit is sent in one request at the end; I am expected and Check out each ask the service for their list. Check-in should take under 60 seconds, not counting time spent reading the NDA.
 
 1. **Welcome.** Two choices: Check in, Check out. Above them the organization's logo where an Administrator uploaded one, else the words of welcome, and under that a welcome message where one is set; without one there is no line and no room for one. Behind every screen lies the background an Administrator chose: none, which leaves the look's own page, or a solid colour, a picture or a silent video that plays in a loop on every device. On a colour, a picture or a video each screen is a card.
 2. **About you.** Full name, company, email (optional), who you are visiting, purpose of visit, and US person status (yes or no). Names are suggested for who you are visiting, and a guest who is expected taps I am expected in place of typing.
@@ -111,7 +111,7 @@ The kiosk page is one HTML document holding all four screens. JavaScript moves b
 Kiosk behavior (**must**):
 
 - **Idle reset.** Any screen with entered data resets to Welcome after 60 seconds without a touch or a scroll, so the next guest never sees the previous guest's details. The Agreement screen allows 5 minutes, because a guest who reads carefully touches nothing.
-- **Staying current.** The page polls `/healthz`. While idle on Welcome, it reloads itself when the build version, the look or the NDA id differs from what it shows, and when it is an hour old, so the suggested names are never much older than the night's read of the directory. While a guest is partway through, a new NDA text is brought into the page in place, from the page's own route, so that the guest reads the current text and keeps what they typed; a guest at the agreement is told that it was updated and reads it to its end again. Either way a new NDA text shows within half a minute.
+- **Staying current.** The page polls `/healthz`. While idle on Welcome, it reloads itself when the build version, the look or the NDA id differs from what it shows, and when it is an hour old, so the suggested names are never much older than the day's read of the directory. While a guest is partway through, a new NDA text is brought into the page in place, from the page's own route, so that the guest reads the current text and keeps what they typed; a guest at the agreement is told that it was updated and reads it to its end again. Either way a new NDA text shows within half a minute.
 - **Suggested names.** The names suggested for who you are visiting are part of the page, a `datalist` the browser filters with no script and no request: the people of the directory group an Administrator chose for the kiosk's site, and the Hosts assigned to it, by display name and nothing else, 1,000 at most. What the guest sends is the text of the field, whether picked or typed, and the record keeps it as text.
 - **I am expected** shows today's expected guests of the kiosk's site as the check-out list shows open visits: first name and last initial. Tapping one asks the server for that guest's name, company, host and purpose and fills the form. The guest still answers the US person question, reads the agreement and agrees. Anyone in the lobby can tap a name and see those four fields.
 - **The attention page.** Until an NDA text is published, and on a device that is not enrolled, `GET /` shows a neutral "this kiosk needs attention" page. On an unknown device that page holds the field for the one-time enrollment code.
@@ -177,7 +177,7 @@ What the chain proves: a change to any row is detected unless every later hash i
 
 ### Canonical serialization
 
-Hashes are computed over one exact byte format, so any future implementation can verify old records. The format is the ASCII prefix `v1`, then each field in the column order documented in `internal/store`, each encoded as its UTF-8 byte length in decimal, a colon, and the bytes. Integers are decimal text, times are RFC 3339 UTC to the second, booleans are `0` or `1`, and raw bytes are lowercase hex. A null field has length `-1` and no bytes. Golden test vectors for this format are committed and never change.
+Hashes are computed over one exact byte format, so any future implementation can verify old records. The format is the ASCII prefix `v1`, then each field in the column order documented in `internal/visit`, each encoded as its UTF-8 byte length in decimal, a colon, and the bytes. Integers are decimal text, times are RFC 3339 UTC to the second, booleans are `0` or `1`, and raw bytes are lowercase hex. A null field has length `-1` and no bytes. Golden test vectors for this format are committed and never change.
 
 ### Visit record
 
@@ -327,7 +327,7 @@ Who may sign in, and as what:
 - **Two roles.** An Administrator reaches everything, at every site. A Host reaches the visits, the export and the expected guests of the sites assigned to them, can close an open visit there, and reaches nothing else: not the NDA text, the tablets, Verify, the backups, the users or the sign-in sources. Every route names the role it needs.
 - **Three sources.** Entra ID, Active Directory, and local accounts. An Administrator turns the first two on and off on one page. Local accounts are always there, so a wrong setting on that page never locks everyone out.
 - **The role comes from the source, at every sign-in.** For Entra ID it is one of two app role values in the ID token's `roles` claim. For Active Directory it is membership of one of two groups, nested membership included. For a local account an Administrator sets it. Someone who holds both is an Administrator, and someone who holds neither is refused.
-- **A Host's sites are assigned in the app,** by an Administrator, person by person. A Host with no site sees no visits. A person can be assigned as soon as the app knows of them: a local account when it is made, a member of the Active Directory Hosts group after the night's read, anyone else after their first sign-in.
+- **A Host's sites are assigned in the app,** by an Administrator, person by person. A Host with no site sees no visits. A person can be assigned as soon as the app knows of them: a local account when it is made, a member of the Active Directory Hosts group after the day's read, anyone else after their first sign-in.
 - **The sign-in page** takes a name, a password and the second factor's code, which an account without one leaves empty, and shows Sign in with Microsoft when Entra ID is on. A name is looked for among the local accounts first and in Active Directory after, so a local account is never shadowed by a directory outage.
 
 Entra ID:
@@ -347,7 +347,7 @@ Active Directory:
 
 Local accounts:
 
-- A password is stored as its PBKDF2-HMAC-SHA256 hash, 600,000 rounds, with a salt of 16 random bytes, from the standard library's `crypto/pbkdf2`. A wrong name costs the same work as a wrong password and gets the same answer.
+- A password is stored as its PBKDF2-HMAC-SHA256 hash, 600,000 rounds, with a salt of 16 random bytes, from the standard library's `crypto/pbkdf2`. A wrong name costs the same work as a wrong password and gets the same answer. With Active Directory on, a name that is no local account is asked of the directory after that work, so a sign-in then takes longer for such a name than for a local one: a local account is looked up first so that a directory outage never shadows it, and the directory is never sent a local account's password.
 - **The first account.** A database with no user gets one at startup: the local Administrator `admin` with the password `password`. Its first sign-in leads to one page and nowhere else until it has set a password of its own, and that page then offers the second factor. While an Administrator's account has a password it was given and did not choose, `/healthz` carries `default_password` and every Administrator's page says so.
 - The last enabled local Administrator cannot be disabled, demoted or removed.
 - **The way back in.** An operator who is root in the container makes the empty file `/var/lib/visitor/reset-admin` and restarts the service. Startup puts the account `admin` back as a first account, enabled, with the default password and no second factor, removes the file, and says so in the log.
@@ -446,8 +446,8 @@ Dependabot opens pull requests for the Go modules and raises alerts for vulnerab
 
 ### Releasing (**must**)
 
-- `scripts/check.sh` is the single quality gate: `gofmt` check, `go vet`, `staticcheck`, `shellcheck`, tests with the race detector, the kiosk page and the staff pages played in a headless browser, `govulncheck`, the benchmark gate, and a release build. Any failure exits non-zero. It runs where Go is installed, which is a lab container and never the workstation.
-- `scripts/release.sh vMAJOR.MINOR.PATCH` is the only way a release is made. It refuses a working tree that is not clean and level with `origin/main`, runs the check and the end-to-end test in the lab, and only when both pass creates the annotated tag and pushes it. The tag therefore means "this commit passed". There is no Git hook.
+- `scripts/check.sh` is the single quality gate: `gofmt` check, `go vet`, `staticcheck`, `shellcheck`, a search for em and en dashes, tests with the race detector, the kiosk page and the staff pages played in a headless browser, `govulncheck`, the benchmark gate, and a release build. Any failure exits non-zero. It runs where Go is installed, which is a lab container and never the workstation.
+- `scripts/release.sh vMAJOR.MINOR.PATCH` is the only way a release is made. It refuses a working tree that is not clean and level with `origin/main`, a version without its section in `CHANGELOG.md`, and a tagger whose address is not a GitHub noreply address, runs the check and the end-to-end test in the lab, and only when both pass creates the annotated tag and pushes it. The tag therefore means "this commit passed". There is no Git hook.
 - Modules are vendored with `go mod vendor` and committed. Every build uses `-mod=vendor`.
 - `main` on GitHub rejects force pushes and deletion, and tags matching `v*` cannot be moved or deleted. The kiosk does not rely on those rules alone: its fetch never forces, and a run that the fetch stops raises `update_failed`.
 
@@ -526,7 +526,7 @@ The first load and its requests are counted without what an Administrator upload
 How to meet them (**must**):
 
 - Static assets are embedded in the binary and served under `/static/{version}/`, where the version is the build version, with `Cache-Control: public, max-age=31536000, immutable`. A new release busts the cache with no hashing step and no build tooling.
-- The stylesheet is the one asset an Administrator can change, through the theme. It is served under `/look/{look}/`, cached the same way, where the look is a name made from the build, the theme and the organization's name.
+- The stylesheet is the one asset an Administrator can change, through the theme. It is served under `/look/{look}/`, cached the same way, where the look is the name `/healthz` carries.
 - HTML is served `no-store`.
 - Caddy handles compression (`zstd`, `gzip`) and HTTP/2; the Go service does neither. HTTP/3 is off by default: Chrome does not use it with a certificate from a private root, and it would open UDP 443 for no effect.
 - The check script enforces the handler time and the binary size as absolute budgets, with no stored baselines.
@@ -551,7 +551,7 @@ internal/oidctest/      a stand-in identity provider for the tests and the lab; 
 internal/ldaptest/      a stand-in Active Directory for the tests and the lab; never in the binary
 internal/browsertest/   drives a headless Chromium for the tests of the two pages' scripts; never in the binary
 internal/sched/         the in-process scheduler
-internal/web/           middleware: headers, limits, logging, sessions; the theme and the stylesheets it is served with
+internal/web/           middleware: headers, limits, logging, cookies, the rate limiter, the alerts and the health route; the theme and the stylesheets it is served with
 internal/settings/      what an Administrator set: read from the store, validated, held for every request, changed in one place
 internal/media/         the logo and the background an Administrator uploads: checked for what they are, kept as files, served as images
 web/                    the frontend, embedded: web.go names the three folders below and draws an icon

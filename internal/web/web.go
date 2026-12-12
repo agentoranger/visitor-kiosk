@@ -1,6 +1,7 @@
 // Package web holds what every route shares: the security headers, the body
 // limits, the request log, the cross-origin check, cookies, the rate limiter,
-// the static files and the health route. It imports nothing else of this
+// the alerts, the static files, the theme with its stylesheets and the health
+// route. It imports nothing else of this
 // module, so that the kiosk and the admin routes are tested behind exactly
 // the middleware they run behind.
 package web

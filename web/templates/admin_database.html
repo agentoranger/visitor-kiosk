@@ -74,7 +74,7 @@
 <dl>
   <dt>Write-ahead log</dt><dd>{{if eq .Facts.Journal "WAL"}}On{{else}}{{.Facts.Journal}}{{end}}. Reads never wait for a write, and a snapshot is taken while the lobby works.</dd>
   <dt>Secure delete</dt><dd>{{if .Facts.SecureDelete}}On{{else}}Off{{end}}. A purged visitor's details are overwritten in the file, not only unlinked. The retention promise depends on it.</dd>
-  <dt>Foreign keys</dt><dd>{{if .Facts.ForeignKeys}}On{{else}}Off{{end}}. The record's rows cannot point at nothing.</dd>
+  <dt>Foreign keys</dt><dd>{{if .Facts.ForeignKeys}}On{{else}}Off{{end}}. A user's sites and sessions go when the user does.</dd>
   <dt>One writer</dt><dd>All writes queue on one connection inside the service, so none ever meets a lock.</dd>
 </dl>
 </section>
