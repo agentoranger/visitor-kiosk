@@ -45,40 +45,20 @@ func (s *Store) tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
-// CheckedIn is the answer to a check-in.
-type CheckedIn struct {
-	At   time.Time
-	Host string
-	// Repeat is true when the visit was already stored: the request was a
-	// retry, and nothing was written.
-	Repeat bool
-}
-
 // CheckIn stores a visit under the id the kiosk chose. The id is the visit's
-// key, so a retry after a dropped connection finds the visit already stored
-// and gets the same answer; it never changes what the first request stored.
+// key, so a retry after a dropped connection finds the visit already stored:
+// repeat says so, and nothing is written or read of what the first request
+// stored.
 //
 // The detail's salt is made here. ndaVersion is the version the guest was
 // shown, and has to be the current one. expected is the id of the expected
 // guest the form was filled in from, or empty: that row is removed in the
 // transaction that stores the visit.
-func (s *Store) CheckIn(ctx context.Context, k Kiosk, d visit.Detail, ndaVersion int64, expected string, now time.Time) (CheckedIn, error) {
-	var result CheckedIn
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var at string
-		var host sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT e.at, d.host FROM event e
-			LEFT JOIN visitor_detail d ON d.visit_id = e.visit_id
-			WHERE e.visit_id = ? AND e.type = 'check_in'`, d.VisitID).Scan(&at, &host)
-		switch {
-		case err == nil:
-			when, err := parseTime(at)
-			if err != nil {
-				return err
-			}
-			result = CheckedIn{At: when, Host: nullText(host), Repeat: true}
-			return nil
-		case !errors.Is(err, sql.ErrNoRows):
+func (s *Store) CheckIn(ctx context.Context, k Kiosk, d visit.Detail, ndaVersion int64, expected string, now time.Time) (repeat bool, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM event
+			WHERE visit_id = ? AND type = 'check_in')`, d.VisitID).Scan(&repeat)
+		if err != nil || repeat {
 			return err
 		}
 
@@ -99,7 +79,7 @@ func (s *Store) CheckIn(ctx context.Context, k Kiosk, d visit.Detail, ndaVersion
 			d.Host, d.Purpose, d.USPerson); err != nil {
 			return fmt.Errorf("store visit details: %w", err)
 		}
-		ev, err := appendEvent(ctx, tx, visit.Event{
+		_, err = appendEvent(ctx, tx, visit.Event{
 			VisitID:      d.VisitID,
 			Type:         visit.CheckIn,
 			Site:         k.Site,
@@ -116,10 +96,9 @@ func (s *Store) CheckIn(ctx context.Context, k Kiosk, d visit.Detail, ndaVersion
 				return fmt.Errorf("remove the expected guest: %w", err)
 			}
 		}
-		result = CheckedIn{At: ev.At, Host: d.Host}
 		return nil
 	})
-	return result, err
+	return repeat, err
 }
 
 // OpenVisit is one line of the public check-out list. It holds nothing but

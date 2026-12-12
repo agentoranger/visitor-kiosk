@@ -33,7 +33,7 @@ type Store interface {
 	Enroll(ctx context.Context, code string, now time.Time) (string, error)
 	KioskByToken(ctx context.Context, token string) (store.Kiosk, error)
 	CurrentNDA(ctx context.Context) (store.NDA, error)
-	CheckIn(ctx context.Context, k store.Kiosk, d visit.Detail, ndaVersion int64, expected string, now time.Time) (store.CheckedIn, error)
+	CheckIn(ctx context.Context, k store.Kiosk, d visit.Detail, ndaVersion int64, expected string, now time.Time) (repeat bool, err error)
 	OpenVisits(ctx context.Context, site string, since time.Time) ([]store.OpenVisit, error)
 	CheckOut(ctx context.Context, k store.Kiosk, id string, since, now time.Time) error
 	UndoCheckOut(ctx context.Context, k store.Kiosk, id string, now time.Time) error
@@ -305,7 +305,7 @@ func (h *Handler) checkIn(w http.ResponseWriter, r *http.Request, d device) {
 	}
 	detail.VisitID = id
 
-	result, err := h.store.CheckIn(r.Context(), d.Kiosk, detail, body.NDA, body.Expected, now)
+	repeat, err := h.store.CheckIn(r.Context(), d.Kiosk, detail, body.NDA, body.Expected, now)
 	switch {
 	case errors.Is(err, store.ErrStaleNDA):
 		// The kiosk reloads and shows the text that is current.
@@ -315,15 +315,19 @@ func (h *Handler) checkIn(w http.ResponseWriter, r *http.Request, d device) {
 		internal(w, r, err)
 		return
 	}
-	if result.Repeat {
-		web.JSON(w, http.StatusOK, checkedIn{Host: result.Host})
+	// The answer holds what this request sent and nothing of a stored visit:
+	// a retry gets what its first try got, and an id that is another visit's
+	// tells whoever sends it nothing of that visit.
+	answer := checkedIn{Host: detail.Host}
+	if repeat {
+		web.JSON(w, http.StatusOK, answer)
 		return
 	}
 	if body.Expected != "" {
 		web.Note(r.Context(), slog.String("expected", body.Expected))
 	}
 	h.notifier.CheckedIn(r.Context(), id, d.Site)
-	web.JSON(w, http.StatusCreated, checkedIn{Host: result.Host})
+	web.JSON(w, http.StatusCreated, answer)
 }
 
 // openVisit is one line of the check-out list. These four fields are all a

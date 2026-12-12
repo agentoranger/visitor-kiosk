@@ -134,19 +134,19 @@ func TestCheckInAndRepeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Repeat || first.Host != "Sam Host" || !first.At.Equal(t0) {
-		t.Errorf("first: %+v", first)
+	if first {
+		t.Error("the first check-in was taken for a repeat")
 	}
 
-	// A retry with other content, a minute later: the same answer, and
-	// nothing changes.
+	// A retry with other content, a minute later: it is told that the visit
+	// is stored, and nothing changes.
 	again := detail(1, "Someone Else")
 	repeat, err := f.CheckIn(ctx, f.kiosk, again, f.nda.ID, "", t0.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !repeat.Repeat || !repeat.At.Equal(t0) || repeat.Host != "Sam Host" {
-		t.Errorf("repeat: %+v", repeat)
+	if !repeat {
+		t.Error("the retry was not taken for a repeat")
 	}
 	record, err := f.Record(ctx, id(1))
 	if err != nil {

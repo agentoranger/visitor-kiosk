@@ -70,7 +70,7 @@ func TestExpectedGuests(t *testing.T) {
 	if _, err := f.CheckIn(ctx, f.kiosk, detail(3, "Aaron Zed"), f.nda.ID+1, zed.ID, t0); !errors.Is(err, ErrStaleNDA) {
 		t.Fatalf("a check-in under another text: %v", err)
 	}
-	if again, err := f.CheckIn(ctx, f.kiosk, detail(1, "Ada Lovelace"), f.nda.ID, zed.ID, t0); err != nil || !again.Repeat {
+	if again, err := f.CheckIn(ctx, f.kiosk, detail(1, "Ada Lovelace"), f.nda.ID, zed.ID, t0); err != nil || !again {
 		t.Fatalf("the retry: %+v, %v", again, err)
 	}
 	if got := names(f.ExpectedGuests(ctx, nil)); got != "Yes Terday; aaron Zed; Other Site; Tom Morrow; " {

@@ -316,6 +316,12 @@ func TestCheckInAndItsRepeat(t *testing.T) {
 			t.Errorf("repeat: %d %s", again.Code, again.Body)
 		}
 	}
+	// A request under the id of a stored visit learns nothing of that visit:
+	// its answer names the host it sent itself.
+	other := f.send("PUT", "/api/visits/"+id(1), f.token, strings.ReplaceAll(f.visitBody("Jane Doe"), "Sam Host", "Another Host"))
+	if other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"host":"Another Host"`) || strings.Contains(other.Body.String(), "Sam Host") {
+		t.Errorf("a repeat with another host: %d %s", other.Code, other.Body)
+	}
 	record, err := f.store.Record(t.Context(), id(1))
 	if err != nil {
 		t.Fatal(err)

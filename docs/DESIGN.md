@@ -119,7 +119,7 @@ Kiosk behavior (**must**):
 
 ### Check in
 
-The kiosk generates the visit id with `crypto.randomUUID()` and sends the visit as `PUT /api/visits/{id}`. The id is the visit's key in the database, so the request is idempotent by construction: a retry after a dropped connection finds the visit already stored, gets the same answer, and never changes what the first request stored. There is no idempotency header, column or lookup.
+The kiosk generates the visit id with `crypto.randomUUID()` and sends the visit as `PUT /api/visits/{id}`. The id is the visit's key in the database, so the request is idempotent by construction: a retry after a dropped connection finds the visit already stored, gets the same answer, and never changes what the first request stored. The answer holds only what the request itself sent, so an id that is another visit's tells its sender nothing of that visit. There is no idempotency header, column or lookup.
 
 The request names the NDA version the guest was shown. The server refuses one that is not current, and the kiosk brings in the new text, so nobody agrees to a text that has been replaced.
 
