@@ -267,7 +267,7 @@ What stays root's to write: the web server's configuration, the certificate and 
 Provisioning may be given `/etc/visitor/visitor.env`, for an installation that is to be set up before anyone signs in. Without the file, everything is set on the staff pages.
 
 - The file is one `KEY=value` a line, taken as it stands and never run as shell.
-- The service reads it once: at a start, each of `VISITOR_BASE_URL`, `VISITOR_SITES` and `VISITOR_RETENTION_DAYS` is taken for whatever nobody has set yet, and never again once it is set. A value it cannot take is logged and stops nothing.
+- The service reads it once: at a start, each of `VISITOR_BASE_URL`, `VISITOR_SITES` and `VISITOR_RETENTION_DAYS` is taken for whatever nobody has set yet, and never again once it was set, also when an Administrator emptied it since. A value it cannot take is logged and stops nothing.
 - The first site's time zone there becomes the container's clock, and where no certificate is brought the address's host name goes into the one the container makes.
 
 Paths are not settings: the socket is `/run/visitor/visitor.sock` and the data directory is `/var/lib/visitor/`.

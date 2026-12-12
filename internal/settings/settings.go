@@ -43,6 +43,7 @@ const (
 	keyBackground   = "background"
 	keyBackdrop     = "backdrop"
 	keySetupDone    = "setup_dismissed"
+	keySeeded       = "seeded"
 )
 
 // The limits of what can be entered.
@@ -120,6 +121,10 @@ type Current struct {
 	// SetupDismissed is whether an Administrator dismissed the setup
 	// checklist of the home page before every step of it was complete.
 	SetupDismissed bool
+	// seeded names which of the settings file's three were ever set, here
+	// or from the file. None of those is taken from the file again, so one
+	// that an Administrator emptied stays empty.
+	seeded string
 	// Look names the stylesheets for this build and this theme, and
 	// changes with everything else a page shows that is set here.
 	Look string
@@ -232,6 +237,7 @@ func (l *Live) reload(ctx context.Context) error {
 	}
 	c.Welcome = values[keyWelcome]
 	c.SetupDismissed = values[keySetupDone] != ""
+	c.seeded = values[keySeeded]
 	c.Media = l.media.Shown()
 	c.Backdrop = values[keyBackdrop]
 	if !web.ValidColor(c.Backdrop) {
@@ -475,12 +481,14 @@ func upper(p web.Palette) web.Palette {
 }
 
 // Seed takes VISITOR_BASE_URL, VISITOR_SITES and VISITOR_RETENTION_DAYS from
-// the settings file provisioning may be given, each for what nobody has set
-// yet, so that an installation with such a file starts set up. It returns
+// the settings file provisioning may be given, each for what nobody has ever
+// set, so that an installation with such a file starts set up, and a value
+// that was emptied since is not brought back at the next start. It returns
 // what it took, and the values it could not take, which stop nothing.
 func (l *Live) Seed(ctx context.Context, getenv func(string) string) (took []string, errs []error) {
 	c := l.Get()
-	if raw := strings.TrimSpace(getenv("VISITOR_SITES")); raw != "" && len(c.Sites) == 0 {
+	ever := func(name string) bool { return strings.Contains(c.seeded, name) }
+	if raw := strings.TrimSpace(getenv("VISITOR_SITES")); raw != "" && len(c.Sites) == 0 && !ever("sites") {
 		for _, part := range strings.Split(raw, ",") {
 			code, zone, _ := strings.Cut(strings.TrimSpace(part), "=")
 			if err := l.SaveSite(ctx, code, "", zone); err != nil {
@@ -494,7 +502,7 @@ func (l *Live) Seed(ctx context.Context, getenv func(string) string) (took []str
 	address, retention := "", ""
 	if c.Address != nil {
 		address = c.Address.String()
-	} else if raw := strings.TrimSpace(getenv("VISITOR_BASE_URL")); raw != "" {
+	} else if raw := strings.TrimSpace(getenv("VISITOR_BASE_URL")); raw != "" && !ever("address") {
 		if _, err := parseAddress(raw); err != nil {
 			errs = append(errs, fmt.Errorf("VISITOR_BASE_URL: %w", err))
 		} else {
@@ -504,7 +512,7 @@ func (l *Live) Seed(ctx context.Context, getenv func(string) string) (took []str
 	}
 	if c.Retention > 0 {
 		retention = strconv.Itoa(c.RetentionDays())
-	} else if raw := strings.TrimSpace(getenv("VISITOR_RETENTION_DAYS")); raw != "" {
+	} else if raw := strings.TrimSpace(getenv("VISITOR_RETENTION_DAYS")); raw != "" && !ever("retention") {
 		if days, err := strconv.Atoi(raw); err != nil || days < 1 || days > MaxRetention {
 			errs = append(errs, errors.New("VISITOR_RETENTION_DAYS has to be a whole number of days, 1 or more"))
 		} else {
@@ -514,6 +522,24 @@ func (l *Live) Seed(ctx context.Context, getenv func(string) string) (took []str
 	}
 	if len(took) > 0 {
 		if err := l.SaveGeneral(ctx, c.Organization, address, retention); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	c = l.Get()
+	seeded := c.seeded
+	for _, s := range []struct {
+		name string
+		set  bool
+	}{{"sites", len(c.Sites) > 0}, {"address", c.Address != nil}, {"retention", c.Retention > 0}} {
+		if s.set && !ever(s.name) {
+			seeded = strings.TrimSpace(seeded + " " + s.name)
+		}
+	}
+	if seeded != c.seeded {
+		err := l.change(ctx, func() error {
+			return l.store.PutSettings(ctx, map[string]string{keySeeded: seeded})
+		})
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

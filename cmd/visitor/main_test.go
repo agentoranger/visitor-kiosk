@@ -225,6 +225,24 @@ func TestRunTakesTheSettingsFileOnceAndStartsWithoutIt(t *testing.T) {
 	if sites, values := stored(); sites != 2 || values["retention_days"] != "365" || values["address"] != "https://visitor.example.com" {
 		t.Errorf("after a second file: %d sites and %v", sites, values)
 	}
+
+	// A retention period an Administrator cleared is not back at the next
+	// start, which every release brings: the purge would run within the minute.
+	db, err := store.Open(t.Context(), filepath.Join(dir, "visitor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.PutSettings(t.Context(), map[string]string{"retention_days": ""})
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logs := start(seed); strings.Contains(logs, "settings taken from the settings file") {
+		t.Errorf("a start after the retention period was cleared took from the file: %s", logs)
+	}
+	if _, values := stored(); values["retention_days"] != "" {
+		t.Errorf("the cleared retention period came back: %v", values)
+	}
 }
 
 func TestUpdateStatus(t *testing.T) {

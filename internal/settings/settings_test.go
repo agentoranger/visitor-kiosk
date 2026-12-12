@@ -228,6 +228,18 @@ func TestTheSettingsFileSeedsWhatIsNotSet(t *testing.T) {
 		now.Organization != "Example Aerospace" || now.Address == nil || now.Address.String() != "https://visitor.example.com" {
 		t.Errorf("a second file: took %v, %v, and left %+v", took, wrong, now)
 	}
+
+	// What an Administrator emptied stays empty: the file is no default.
+	if err := live.SaveGeneral(ctx, "Example Aerospace", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	took, wrong = live.Seed(ctx, env(map[string]string{
+		"VISITOR_BASE_URL":       "https://visitor.example.com",
+		"VISITOR_RETENTION_DAYS": "30",
+	}))
+	if now = live.Get(); len(took) != 0 || len(wrong) != 0 || now.Address != nil || now.RetentionDays() != 0 {
+		t.Errorf("after both were emptied: took %v, %v, and left %+v", took, wrong, now)
+	}
 }
 
 // The welcome message and the uploaded files are part of what the tablets

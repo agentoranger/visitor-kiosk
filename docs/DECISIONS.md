@@ -68,7 +68,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 
 ### Settings and the look
 
-- **Nothing is required to start.** A service cannot refuse to start for want of settings that are set on its own pages. The settings file remains as provisioning's seed, read once.
+- **Nothing is required to start.** A service cannot refuse to start for want of settings that are set on its own pages. The settings file remains as provisioning's seed, read once: the database remembers which of its three values were ever set, since a file read at every start brought back a retention period an Administrator had cleared, and the purge ran within the minute.
 - **A reset keeps the sites, the settings and the look.** How the installation is set up is not test data.
 - **The theme is data, never a rule.** A colour is seven characters that parse as hex, and every other choice is one of a fixed few words, so the Appearance page is no way to write CSS into every page.
 - **Fixed paths.** The socket and the data directory are not settings: nothing ever sets them to anything else.
