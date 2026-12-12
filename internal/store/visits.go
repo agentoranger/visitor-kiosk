@@ -334,8 +334,9 @@ const purgeDue = `SELECT c.visit_id, c.site FROM visitor_detail d
 // the database does not go on holding the rows as they were: on every
 // call, so that a checkpoint a reader held up is made up for by the next.
 //
-// It is asked every minute, so it looks on the read pool and takes the one
-// write connection only when there is something to purge.
+// It is asked every minute, so it looks on the read pool and opens its
+// transaction only when there is something to purge. The checkpoint is the
+// one thing it asks of the write connection each minute.
 func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
 	purged := 0
 	var first string
@@ -369,7 +370,8 @@ func (s *Store) Purge(ctx context.Context, before, now time.Time) (int, error) {
 			return nil
 		})
 		if err != nil {
-			return purged, err
+			// What was counted went with the transaction.
+			return 0, err
 		}
 	}
 	// The checkpoint waits for the readers as long as the busy timeout allows,
