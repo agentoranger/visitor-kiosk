@@ -95,7 +95,11 @@ type Tools struct {
 // System is the real tools.
 var System = Tools{
 	Run: func(ctx context.Context, name string, args ...string) (string, error) {
-		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+		command := exec.CommandContext(ctx, name, args...)
+		// A service script that leaves a child holding its output is not
+		// waited for without end.
+		command.WaitDelay = 5 * time.Second
+		out, err := command.CombinedOutput()
 		return string(out), err
 	},
 	Start: func(name string, args ...string) error {
