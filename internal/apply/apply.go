@@ -180,6 +180,20 @@ type state struct {
 	Serial  int64  `json:"serial"`
 }
 
+// The times of root's run. Span is how long a start watches, Tick how often
+// it looks, and Patience what one run gets. A run that fails puts back what
+// there was and starts the web server with it, in time of its own. Limit is
+// when the process gives itself up, a run that hangs being one that keeps
+// the update run's lock: it is past the latest moment a run that began in
+// the watch's last second can still be putting things back.
+const (
+	Span     = 57 * time.Second
+	Tick     = time.Second
+	Patience = 4 * time.Minute
+	rollback = time.Minute
+	Limit    = Span + Patience + rollback + 30*time.Second
+)
+
 // Watch is root's minute. It runs once, as cron's start of it asks, and then
 // again whenever the service asks for something, until the minute is nearly
 // over and cron starts the next: what an Administrator asks for on a page
@@ -525,7 +539,7 @@ func web(ctx context.Context, p Paths, data *os.Root, tools Tools, choices syste
 		back()
 		// The start with what was put back gets time of its own: what failed
 		// may have been this run's time running out.
-		again, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		again, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollback)
 		defer cancel()
 		if _, failed := tools.Run(again, "rc-service", "caddy", "restart"); failed != nil {
 			return "With that in place the web server did not answer. What there was before was put back, and the web server did not start with it either: it needs a look from the container's console. (" + err.Error() + ")"

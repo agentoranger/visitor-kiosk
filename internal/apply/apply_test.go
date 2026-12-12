@@ -475,3 +475,12 @@ func TestTheContainersClockIsNamedByItsLink(t *testing.T) {
 		t.Errorf("a link to no zone: %s", got)
 	}
 }
+
+// The process outlives the latest run it can start and that run's putting
+// back: a limit that fell earlier would end it with the web server's files
+// half put back.
+func TestTheLimitCoversTheLastRun(t *testing.T) {
+	if latest := Span + Patience + rollback; Limit <= latest {
+		t.Errorf("the limit, %v, falls inside the last run, which can take until %v", Limit, latest)
+	}
+}

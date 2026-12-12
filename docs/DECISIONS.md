@@ -91,7 +91,7 @@ Never to be done: the database in a Git repository. History would keep every pur
 
 - **The service asks, and root decides.** The service cannot write the web server's configuration, the certificate or the schedule. It writes choices into one folder, and root's run, this binary as `visitor system`, checks every one again. A shell script with `case` patterns and `openssl` was the alternative: the same checks in Go are the ones the page ran, and are covered by the unit tests.
 - **No free text reaches the web server.** "An Administrator can change anything" and "safely" pull apart exactly at a box that takes configuration text, so there is none. Caddy's admin endpoint stays off for the same reason.
-- **Root reads what the service hands over as PEM alone, without waiting, and gives up after five minutes.** A PKCS #12 file names its own count of rounds, and a pipe never ends: either would let a taken-over service hold the update lock for good.
+- **Root reads what the service hands over as PEM alone, without waiting, and gives up in the end.** A PKCS #12 file names its own count of rounds, and a pipe never ends: either would let a taken-over service hold the update lock for good. A run gets four minutes, a failed change another to put back what there was, and the process ends itself half a minute past the latest moment that can take: one limit made of the others, so that it never falls on a run that is putting things back.
 - **A change that fails is put back.** Caddy validates it as its own user, is started again, and has to answer the service's health through it.
 - **Root's run watches its minute.** Cron cannot start anything more often than each minute, and an Administrator who presses Update now should not wait for one. The run that cron starts stays for 57 seconds, looks at the service's folder each second, and runs again when the request or an offered certificate changed. A daemon of root's own was the alternative: this keeps cron as the only thing that starts root's code, and a run that dies is replaced within the minute. A lock keeps it to one watcher.
 - **Caddy holds a request through a restart of the service.** `lb_try_duration 15s` on the one upstream: a release restarts the service, and without it every request of those seconds is a 502, the Updates page's own among them. It is no retry of a request that reached the service.
@@ -137,7 +137,7 @@ Six direct modules. Each was weighed against writing the thing by hand:
 ### The lab
 
 - **Everything is built and tested in the lab.** The workstation has no Go.
-- **Two containers are kept between runs:** the builder, so that a check takes minutes and not a quarter of an hour, and one kiosk that `show` brings to each new build by its own update run, so that every change can be looked at in a browser with its data kept.
+- **Two containers are kept between runs:** the builder, so that a check takes a few minutes and not a quarter of an hour, and one kiosk that `show` brings to each new build by its own update run, so that every change can be looked at in a browser with its data kept.
 - **The fence is the harness's own:** the allowed host, the pinned certificate, the VMID range and the tag. The lab has no resource pools.
 - **One MAC address per VMID.** A container made again takes the lease of the one before it; with random addresses every run took new leases until the DHCP pool was empty.
 - **The stand-ins speak the real protocols:** OIDC over HTTPS and LDAP over TLS with nested groups, each in a package that is never in the binary.

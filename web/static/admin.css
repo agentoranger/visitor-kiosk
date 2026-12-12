@@ -732,7 +732,8 @@ td:has(> .pick) {
   }
 }
 
-select:has(option:checked:not([selected])) {
+/* A choice in a table's row that differs from what is stored. */
+td > select:has(option:checked:not([selected])) {
   border-color: var(--accent);
 }
 

@@ -62,11 +62,11 @@ func main() {
 		os.Setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 		// The time is this run's own as well as its programs': a run that hangs
 		// would keep the update run's lock, and nothing would ever update again.
-		time.AfterFunc(5*time.Minute, func() {
-			fmt.Fprintln(os.Stderr, "visitor system: gave up after five minutes")
+		time.AfterFunc(apply.Limit, func() {
+			fmt.Fprintln(os.Stderr, "visitor system: gave up after", apply.Limit)
 			os.Exit(1)
 		})
-		err := apply.Watch(context.Background(), apply.Production, apply.System, 57*time.Second, time.Second, 4*time.Minute)
+		err := apply.Watch(context.Background(), apply.Production, apply.System, apply.Span, apply.Tick, apply.Patience)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "visitor system:", err)
 			os.Exit(1)

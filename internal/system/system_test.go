@@ -330,6 +330,12 @@ func TestWhereARunStands(t *testing.T) {
 	if p := desk.Progress(now); p.Busy || !strings.Contains(p.Output, "fetch the repository") {
 		t.Errorf("ended: %+v", p)
 	}
+	// A run that wrote more than is shown is shown by its end, and has ended.
+	long := strings.Repeat("12:00:02 a line of the build\n", MaxFile/20) + "12:00:09 " + RunEnded + ", failed\n"
+	output(long, time.Second)
+	if p := desk.Progress(now); p.Busy || len(p.Output) > MaxFile || !strings.HasPrefix(p.Output, "12:00:02 a line") || !strings.HasSuffix(p.Output, RunEnded+", failed") {
+		t.Errorf("a long run: busy %v, %d bytes", p.Busy, len(p.Output))
+	}
 	output("12:00:01 fetch the repository\n", Silence+time.Second)
 	if p := desk.Progress(now); p.Busy || p.Output == "" {
 		t.Errorf("silent without an end: %+v", p)

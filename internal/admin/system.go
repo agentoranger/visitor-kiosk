@@ -114,10 +114,6 @@ func (h *Handler) webPage(w http.ResponseWriter, r *http.Request, user store.Use
 }
 
 func (h *Handler) saveWeb(w http.ResponseWriter, r *http.Request, user store.User) {
-	if err := r.ParseForm(); err != nil {
-		h.say(w, r, http.StatusBadRequest, user, "Not saved", message{Text: "The form did not arrive whole.", Link: "/admin/web", LinkText: "Back to the web server"})
-		return
-	}
 	wanted := system.Web{
 		TLS12: r.PostForm.Get("tls") == "1.2", HTTP3: r.PostForm.Get("http3") == "on", Restrict: r.PostForm.Get("restrict") == "on",
 		Groups: r.PostForm["group"], Suites: r.PostForm["suite"], Compress: r.PostForm["compress"],
@@ -451,10 +447,6 @@ func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request, user store
 }
 
 func (h *Handler) saveUpdates(w http.ResponseWriter, r *http.Request, user store.User) {
-	if err := r.ParseForm(); err != nil {
-		h.say(w, r, http.StatusBadRequest, user, "Not saved", message{Text: "The form did not arrive whole.", Link: "/admin/updates", LinkText: "Back to the updates"})
-		return
-	}
 	at, err := strconv.Atoi(r.PostForm.Get("hour"))
 	if err != nil {
 		at = -1

@@ -12,6 +12,7 @@
 package system
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/x509"
 	"encoding/json"
@@ -613,9 +614,21 @@ func (d *Desk) Progress(now time.Time) Progress {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	text, _ := io.ReadAll(io.LimitReader(file, MaxFile))
 	if err != nil {
 		return p
+	}
+	// A run that wrote more than a page holds is shown by its end, where
+	// the outcome is, from the first whole line on.
+	cut := info.Size() > MaxFile
+	if cut {
+		if _, err := file.Seek(-MaxFile, io.SeekEnd); err != nil {
+			return p
+		}
+	}
+	text, _ := io.ReadAll(io.LimitReader(file, MaxFile))
+	if cut {
+		_, rest, _ := bytes.Cut(text, []byte("\n"))
+		text = rest
 	}
 	p.Output = strings.TrimRight(string(text), "\n")
 	last := p.Output[strings.LastIndexByte(p.Output, '\n')+1:]
