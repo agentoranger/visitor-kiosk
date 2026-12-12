@@ -279,7 +279,7 @@ func TestTheCertificatePage(t *testing.T) {
 
 	// A self-signed certificate, made here.
 	w = f.request("POST", "/admin/certificate/self", session, url.Values{"names": {"visitor.example.com\n192.0.2.5"}})
-	if got, withKey := f.offered(); w.Code != http.StatusOK || got == nil || !withKey || !certs.Covers(got, "192.0.2.5") || !strings.Contains(w.Body.String(), "A certificate was made here") {
+	if got, withKey := f.offered(); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/certificate" || got == nil || !withKey || !certs.Covers(got, "192.0.2.5") {
 		t.Errorf("self-signed: %d", w.Code)
 	}
 	if w := f.request("POST", "/admin/certificate/self", session, url.Values{"names": {"not a name!"}}); w.Code != http.StatusBadRequest {

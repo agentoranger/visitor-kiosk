@@ -129,7 +129,9 @@ func (h *Handler) changeAccount(w http.ResponseWriter, r *http.Request, user sto
 			}
 			done = "The password is changed. Every other session of this account is signed out."
 		}
-	case action == "factor-on" && user.SignsInWithAPassword() && len(user.TOTPKey) == 0:
+	// An account still held to choose its password is not offered a second
+	// factor, so it cannot turn one on either.
+	case action == "factor-on" && !user.MustChange && user.SignsInWithAPassword() && len(user.TOTPKey) == 0:
 		var step int64
 		var ok bool
 		if key, err = auth.ParseKey(r.PostFormValue("key")); err != nil {

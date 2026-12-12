@@ -323,8 +323,14 @@ func (h *Handler) selfSign(w http.ResponseWriter, r *http.Request, user store.Us
 		h.fail(w, r, err)
 		return
 	}
-	h.offer(w, r, user, bundle, []string{"A browser warns about a certificate that vouches for itself until it is told to trust it. A tablet needs that done once, at its enrollment."},
-		"A certificate was made here, good for two years, and handed to the web server.")
+	if err := h.system.Offer(bundle); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	changed(r, "certificate "+certs.Describe(bundle.Leaf, bundle.Chain).Fingerprint)
+	// The page it leads to says that a change is waiting, at an address that
+	// can be asked again: this one takes a form alone.
+	http.Redirect(w, r, "/admin/certificate", http.StatusSeeOther)
 }
 
 // requestCertificate makes a key that stays here and a request for an

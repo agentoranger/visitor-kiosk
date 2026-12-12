@@ -39,6 +39,10 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **The record:** a record that cannot be read to its end, such as an event whose stored time is no time, no longer keeps the service from starting. The banner says that the record failed its check, and Verify names what it could not read.
 - **Restore:** an uploaded file is held to the kiosk's schema in every table, index and trigger, whatever its name. A trigger or an index named like one of SQLite's own was passed over before.
 - **Restore and reset:** a restore over a database with a damaged page goes through, where it was dropped at the restart because the safety copy could not be made. A restart that is stopped while it applies a restore or a reset keeps it for the next start.
+- **Account:** an account that still has to choose its password cannot turn a second factor on. The page never offered it one, and the form was taken all the same.
+- **Certificate:** after Make it and use it the page says by itself when the certificate is served. It stood at an address that cannot be asked again, and loading it again made another certificate.
+- **Home and Expected:** an Administrator of an installation without a site is told to add one. Both pages said that no site was assigned to them yet.
+- **Settings:** the note on the retention period names the US person answer among what a purge takes away.
 
 ## v0.11.0 (2026-12-11)
 

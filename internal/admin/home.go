@@ -27,6 +27,9 @@ type homePage struct {
 	Steps     []todo
 	StepsDone int
 	NoSites   bool
+	// Unassigned is a Host without a site. An Administrator without one
+	// has none because none exists yet, which the banner says.
+	Unassigned bool
 	// Day is today, on the installation's clock.
 	Day string
 }
@@ -34,7 +37,7 @@ type homePage struct {
 func (h *Handler) home(w http.ResponseWriter, r *http.Request, user store.User) {
 	ctx, now := r.Context(), h.now()
 	sites := h.sitesOf(user)
-	page := homePage{NoSites: len(sites) == 0, Day: now.In(h.settings.Get().Zone()).Format("Monday, January 2")}
+	page := homePage{NoSites: len(sites) == 0, Unassigned: !user.Administrator(), Day: now.In(h.settings.Get().Zone()).Format("Monday, January 2")}
 	codes := make([]string, 0, len(sites))
 	for _, site := range sites {
 		codes = append(codes, site.Code)

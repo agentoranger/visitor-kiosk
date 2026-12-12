@@ -33,6 +33,9 @@ type expectedPage struct {
 	First   string
 	Last    string
 	Problem string
+	// Unassigned is a Host without a site. An Administrator without one
+	// has none because none exists yet.
+	Unassigned bool
 }
 
 // days returns the first and the last day the form takes at a site: today
@@ -44,7 +47,7 @@ func days(site Site, now time.Time) (first, last string) {
 // expectedData reads the page: the expected guests of the user's sites, and
 // a form that names the user as the host, which is the usual case.
 func (h *Handler) expectedData(r *http.Request, user store.User) (expectedPage, error) {
-	page := expectedPage{Sites: h.sitesOf(user), Form: expectedForm{Host: user.Name}}
+	page := expectedPage{Sites: h.sitesOf(user), Form: expectedForm{Host: user.Name}, Unassigned: !user.Administrator()}
 	if len(page.Sites) == 0 {
 		return page, nil
 	}

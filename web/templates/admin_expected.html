@@ -19,8 +19,10 @@
   <button class="primary">{{icon "invite"}}<span>Expect this guest</span></button>
 </form>
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
-{{else}}
+{{else if .Unassigned}}
 <p class="note">No site is assigned to you yet. An Administrator assigns a Host's sites on the Users page.</p>
+{{else}}
+<p class="note">A guest is expected at a site, and there is none yet. <a href="/admin/sites">Add a site</a> first.</p>
 {{end}}
 </section>
 

@@ -369,14 +369,12 @@ func TestAGivenPasswordOpensOnlyTheAccountPage(t *testing.T) {
 		return w.Code, w.Body.String()
 	}
 	refusals := map[string][3]string{
-		"The current password is not right":                 {"not it", chosen, chosen},
-		"The new password and its repeat are not the same":  {"password", chosen, chosen + "!"},
-		"The password needs at least 12 characters":         {"password", "short", "short"},
-		"The password may have 128 characters at most":      {"password", strings.Repeat("x", 129), strings.Repeat("x", 129)},
-		"The password is not valid text":                    {"password", "twelve chars \xff\xfe", "twelve chars \xff\xfe"},
-		"That cannot be done for this account":              {"", "", ""},
-		"The form is out of date. Use the key shown now":    {"", "", ""},
-		"That code does not belong to this key. Enter the ": {"", "", ""},
+		"The current password is not right":                {"not it", chosen, chosen},
+		"The new password and its repeat are not the same": {"password", chosen, chosen + "!"},
+		"The password needs at least 12 characters":        {"password", "short", "short"},
+		"The password may have 128 characters at most":     {"password", strings.Repeat("x", 129), strings.Repeat("x", 129)},
+		"The password is not valid text":                   {"password", "twelve chars \xff\xfe", "twelve chars \xff\xfe"},
+		"That cannot be done for this account":             {"", "", ""},
 	}
 	for want, try := range refusals {
 		var code int
@@ -385,18 +383,18 @@ func TestAGivenPasswordOpensOnlyTheAccountPage(t *testing.T) {
 		case strings.HasPrefix(want, "That cannot"):
 			w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-off"}, "code": {"123456"}})
 			code, body = w.Code, w.Body.String()
-		case strings.HasPrefix(want, "The form is out of date"):
-			w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-on"}, "key": {"not a key"}, "code": {"123456"}})
-			code, body = w.Code, w.Body.String()
-		case strings.HasPrefix(want, "That code does not"):
-			w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-on"}, "key": {auth.KeyText(auth.NewKey())}, "code": {"abc"}})
-			code, body = w.Code, w.Body.String()
 		default:
 			code, body = change(try[0], try[1], try[2])
 		}
 		if code != http.StatusBadRequest || !strings.Contains(body, want) {
 			t.Errorf("%q: %d %s", want, code, body)
 		}
+	}
+	// An account still held to choose its password is not offered a second
+	// factor, and cannot turn one on.
+	early := auth.NewKey()
+	if w := f.request("POST", "/admin/account", session, url.Values{"action": {"factor-on"}, "key": {auth.KeyText(early)}, "code": {auth.Code(early, f.now)}}); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "That cannot be done for this account") {
+		t.Errorf("a second factor for a held account: %d", w.Code)
 	}
 	if still, _ := f.store.UserBySubject(ctx, store.SourceLocal, "admin"); !still.MustChange || !passwords.Check(still.Password, "password") || still.TOTPKey != nil {
 		t.Fatalf("a refused change changed the account: %+v", still)
@@ -422,6 +420,14 @@ func TestAGivenPasswordOpensOnlyTheAccountPage(t *testing.T) {
 	}
 	if code, body := change(chosen, chosen, chosen); code != http.StatusBadRequest || !strings.Contains(body, "That is the password the account has") {
 		t.Errorf("the same password again: %d", code)
+	}
+	for want, form := range map[string]url.Values{
+		"The form is out of date. Use the key shown now":    {"action": {"factor-on"}, "key": {"not a key"}, "code": {"123456"}},
+		"That code does not belong to this key. Enter the ": {"action": {"factor-on"}, "key": {auth.KeyText(auth.NewKey())}, "code": {"abc"}},
+	} {
+		if w := f.request("POST", "/admin/account", session, form); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%q: %d", want, w.Code)
+		}
 	}
 	if strings.Contains(f.logs.String(), chosen) {
 		t.Error("the log holds a password")
