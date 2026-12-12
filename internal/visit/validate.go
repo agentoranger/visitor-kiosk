@@ -121,8 +121,8 @@ func cleanEmail(s string) (string, error) {
 	}
 	address, err := mail.ParseAddress(s)
 	// ParseAddress also takes "Name <address>"; only the bare form is a
-	// guest's email address.
-	if err != nil || address.Address != s || !strings.Contains(s, ".") {
+	// guest's email address, and its domain has a dot.
+	if err != nil || address.Address != s || !strings.Contains(s[strings.LastIndexByte(s, '@')+1:], ".") {
 		return "", &FieldError{"email", "is not an email address"}
 	}
 	return s, nil

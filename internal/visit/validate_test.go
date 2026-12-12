@@ -53,6 +53,7 @@ func TestNormalizeRefuses(t *testing.T) {
 		{"a long purpose", "purpose", func(f *Form) { f.Purpose = strings.Repeat("a", MaxPurpose+1) }},
 		{"an email with a name", "email", func(f *Form) { f.Email = "Jane <jane@example.com>" }},
 		{"an email without a domain", "email", func(f *Form) { f.Email = "jane" }},
+		{"an email with a dot in its name alone", "email", func(f *Form) { f.Email = "jane.doe@localhost" }},
 		{"an email without a dot", "email", func(f *Form) { f.Email = "jane@localhost" }},
 		{"a long email", "email", func(f *Form) { f.Email = strings.Repeat("a", MaxEmail) + "@example.com" }},
 		{"no US person answer", "us_person", func(f *Form) { f.USPerson = nil }},

@@ -43,6 +43,8 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Certificate:** after Make it and use it the page says by itself when the certificate is served. It stood at an address that cannot be asked again, and loading it again made another certificate.
 - **Home and Expected:** an Administrator of an installation without a site is told to add one. Both pages said that no site was assigned to them yet.
 - **Settings:** the note on the retention period names the US person answer among what a purge takes away.
+- **Tablet:** an email address needs a dot in its domain. One with a dot in its name alone, such as `jane.doe@localhost`, was taken.
+- **Tablet:** a tablet whose enrollment met a problem of the kiosk returns to its own page after a minute. It asked for the form's address again, which answers no plain request.
 
 ## v0.11.0 (2026-12-11)
 

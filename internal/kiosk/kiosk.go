@@ -188,10 +188,11 @@ func internal(w http.ResponseWriter, r *http.Request, err error) {
 
 // broken is internal for a page: the same log line, and words for whoever
 // stands at the tablet. The tablet asks again by itself each minute, since
-// a page of plain words runs no script that would.
+// a page of plain words runs no script that would, and asks for the tablet's
+// own page: the address of a form that failed takes no plain request.
 func broken(w http.ResponseWriter, r *http.Request, err error) {
 	web.Note(r.Context(), slog.String("error", err.Error()))
-	w.Header().Set("Refresh", "60")
+	w.Header().Set("Refresh", "60; url=/")
 	http.Error(w, "The kiosk has a problem. Please ask your host or the front desk to sign you in.", http.StatusInternalServerError)
 }
 
