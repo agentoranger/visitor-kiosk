@@ -380,8 +380,10 @@ const Silence = 10 * time.Minute
 // Status is root's answer.
 type Status struct {
 	// Serial is the request this answers.
-	Serial int64     `json:"serial"`
-	At     time.Time `json:"at"`
+	Serial int64 `json:"serial"`
+	// At is when root's run first gave this answer: a run that has nothing
+	// else to say leaves the file as it is.
+	At time.Time `json:"at"`
 	// Problem says why what was asked for is not in place. Root put back
 	// what there was before.
 	Problem string `json:"problem,omitempty"`

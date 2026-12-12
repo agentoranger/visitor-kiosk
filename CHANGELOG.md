@@ -23,6 +23,8 @@ Every staff page works as before in a browser with JavaScript turned off.
 - **Updates:** on x86-64 a release is built for the processor of its own container. The update run after the one that brings this release builds it once more for that reason, which restarts the service. A container moved to a host with a lesser processor builds its release again by itself within a day, or at once with `visitor-update --now` as root.
 - **Sites, Settings, Appearance and Users:** a site's name, the organization's name, the welcome message and an account's name are refused when they hold a character that cannot be shown, as a guest's fields and a tablet's label already were.
 - **Speed:** the minute's housekeeping takes the database's one writer only when there is something to close or purge, and the Home page counts in the database.
+- **Speed:** root's run each minute writes a file only when what it holds would differ. It wrote two of them every minute.
+- **Web server and Certificate:** the time beside a problem of the container's own run is when the problem was first reported, not the last minute.
 
 ### Fixed
 

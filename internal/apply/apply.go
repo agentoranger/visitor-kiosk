@@ -343,7 +343,7 @@ func Run(ctx context.Context, p Paths, tools Tools, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := put(filepath.Join(p.Web, stateFile), append(text, '\n'), 0o600, ""); err != nil {
+	if err := keep(filepath.Join(p.Web, stateFile), append(text, '\n'), 0o600); err != nil {
 		return err
 	}
 	status := system.Status{Serial: request.Serial, At: now, Problem: st.Problem, Zone: zoneName(), Started: st.Started}
@@ -354,7 +354,17 @@ func Run(ctx context.Context, p Paths, tools Tools, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(put(filepath.Join(p.Answers, system.StatusFile), append(text, '\n'), 0o644, ""), unstarted)
+	// An answer that says what the last one said is the last one, with its
+	// time: a minute in which nothing changed writes nothing.
+	path := filepath.Join(p.Answers, system.StatusFile)
+	var last system.Status
+	if have, err := os.ReadFile(path); err == nil && json.Unmarshal(have, &last) == nil {
+		last.At = status.At
+		if same, err := json.MarshalIndent(last, "", "\t"); err == nil && bytes.Equal(same, text) {
+			return unstarted
+		}
+	}
+	return errors.Join(put(path, append(text, '\n'), 0o644, ""), unstarted)
 }
 
 // readRequest reads what the service asks for. asked is false when there is
@@ -429,6 +439,14 @@ func (s saved) restore(group string) {
 		return
 	}
 	_ = put(s.path, s.body, s.mode, group)
+}
+
+// keep writes a file as put does, unless the file holds that already.
+func keep(path string, body []byte, mode fs.FileMode) error {
+	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, body) {
+		return nil
+	}
+	return put(path, body, mode, "")
 }
 
 // put writes a file whole or not at all, on the disk before it has its
@@ -577,11 +595,7 @@ func served(p Paths) {
 	if err != nil {
 		return
 	}
-	copied := filepath.Join(p.Answers, system.ServedFile)
-	if have, err := os.ReadFile(copied); err == nil && bytes.Equal(have, certificate) {
-		return
-	}
-	_ = put(copied, certificate, 0o644, "")
+	_ = keep(filepath.Join(p.Answers, system.ServedFile), certificate, 0o644)
 }
 
 // localtime is the link provisioning makes to the container's time zone.

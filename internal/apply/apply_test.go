@@ -141,6 +141,21 @@ func TestAnInstallationNobodyChangedIsLeftAsItIs(t *testing.T) {
 	if b.read(filepath.Join(b.paths.Answers, system.ServedFile)) != "the first certificate\n" {
 		t.Error("the certificate was not copied for the service")
 	}
+	// A minute in which nothing changed writes nothing: neither file is made
+	// anew, and the answer keeps the time it was first given.
+	stat := func(path string) os.FileInfo {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	state, answer := filepath.Join(b.paths.Web, stateFile), filepath.Join(b.paths.Answers, system.StatusFile)
+	first := []os.FileInfo{stat(state), stat(answer)}
+	b.run(noon.Add(time.Minute))
+	if !os.SameFile(first[0], stat(state)) || !os.SameFile(first[1], stat(answer)) || !b.desk.Status().At.Equal(noon) {
+		t.Errorf("a minute in which nothing changed wrote its files again: %+v", b.desk.Status())
+	}
 }
 
 func TestChoicesAreAppliedOnceAndPutBackWhenTheyFail(t *testing.T) {
